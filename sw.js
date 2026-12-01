@@ -1,6 +1,6 @@
 const CACHE_PREFIX = "laemthong-display-shell-";
-const CACHE_NAME = CACHE_PREFIX + "v20";
-const APP_SHELL = ["./", "./index.html", "./control.html", "./display-config.js", "./display-effects.css", "./showroom.css", "./pack-fit.js", "./site.webmanifest", "./favicon.svg", "./favicon.png", "./apple-touch-icon.png"];
+const CACHE_NAME = CACHE_PREFIX + "v21";
+const APP_SHELL = ["./", "./index.html", "./control.html", "./display-config.js", "./display-effects.css", "./showroom.css", "./holiday-garland.svg", "./pack-fit.js", "./site.webmanifest", "./favicon.svg", "./favicon.png", "./apple-touch-icon.png"];
 const SHELL_URLS = new Set(APP_SHELL.map((path) => new URL(path, self.location.href).href));
 
 self.addEventListener("install", (event) => {

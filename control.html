@@ -2044,6 +2044,11 @@
           </div>
         </section>
 
+        <section class="card" aria-label="ฉากหลังชั้นสินค้า">
+          <div class="section-title"><b>ฉากหลังชั้นสินค้า</b></div>
+          <div class="row"><button class="btn secondary" type="button" id="btnThemeHoliday">คริสต์มาส–ปีใหม่</button><button class="btn secondary" type="button" id="btnThemeClassic">กลับธีมเดิม</button></div>
+          <p class="muted" id="themeNotice" role="status">เปลี่ยนเฉพาะฉากหลัง โดยจอที่รับคำสั่งจะจำธีมที่เลือก</p>
+        </section>
         <section class="card announcement-card" aria-label="ประกาศของร้าน">
           <div class="section-title"><b>ประกาศของร้าน</b></div>
           <label class="announcement-control-toggle" for="controlAnnouncementEnabled">
@@ -2180,7 +2185,7 @@
     const TV_HEARTBEAT_STALE_MS = 90000;
     const AUTO_PLAY_PENDING_MS = 7000;
     const NAVIGATION_PENDING_MS = 10000;
-    const APP_VERSION = "display-pack-fit-v22";
+    const APP_VERSION = "display-holiday-v23";
     const VERSION_CHECK_INTERVAL_MS = 60 * 1000;
     const VOICE_TRIGGER_PREFIXES = [
       "เปิด", "โปรด", "พบ", "เปด", "เผิด", "เพิ่ม",
@@ -4060,6 +4065,9 @@
       $("controlAnnouncementText").value = clean(value.text).slice(0, 180);
     }
 
+    for (const [id,theme,label] of [['btnThemeHoliday','holiday','คริสต์มาส–ปีใหม่'],['btnThemeClassic','classic','ธีมเดิม']]) {
+      $(id).onclick = () => { sendCommand('setShowroomTheme',{theme}); $('themeNotice').textContent = 'ส่งคำสั่งเลือก'+label+'แล้ว'; };
+    }
     $("btnSaveAnnouncement").onclick = () => {
       const announcement = readAnnouncementForm();
       if (announcement.enabled && !announcement.text) {
