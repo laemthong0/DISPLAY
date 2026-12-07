@@ -34,8 +34,6 @@ test('heartbeat persists two screens, strips aggregate, releases lock and suppor
   const context = vm.createContext({
     PropertiesService: { getScriptProperties: () => ({
       getProperty: key => properties.get(key) || null,
-      getProperties: () => Object.fromEntries(properties),
-      setProperties: values => Object.entries(values).forEach(([k,v]) => properties.set(k,v)),
       setProperty: (key, value) => properties.set(key, value)
     }) },
     LockService: { getScriptLock: () => ({
@@ -46,9 +44,8 @@ test('heartbeat persists two screens, strips aggregate, releases lock and suppor
       createTextOutput: text => ({ setMimeType: () => text }) }
   });
   vm.runInContext(backend, context);
-  const pull = () => JSON.parse(context.doGet({parameter:{mode:'pull_meta', callback:'cb', token:'test-token'}}).slice(3,-2)).meta;
   for (let i = 0; i < 100; i++) {
-    const previous = pull() || {};
+    const previous = JSON.parse(properties.get('TV_DISPLAY_META_V1') || '{}');
     const result = JSON.parse(context.doPost({ postData: { contents: JSON.stringify({
       mode: 'push_meta', token: 'test-token', meta: { wall: { screen: i % 2 + 1 }, updatedAt: i,
         screens: previous.screens }
@@ -56,7 +53,7 @@ test('heartbeat persists two screens, strips aggregate, releases lock and suppor
     assert.equal(result.ok, true);
     assert.equal(locked, false);
   }
-  const stored = pull();
+  const stored = JSON.parse(properties.get('TV_DISPLAY_META_V1'));
   assert.equal(Object.keys(stored.screens).length, 2);
   assert.equal(stored.screens['1'].screens, undefined);
   assert.equal(stored.screens['2'].screens, undefined);
@@ -233,8 +230,6 @@ function backendHarness(initialToken = 'test-token') {
   const context = vm.createContext({
     PropertiesService: { getScriptProperties: () => ({
       getProperty: key => properties.get(key) || null,
-      getProperties: () => Object.fromEntries(properties),
-      setProperties: values => Object.entries(values).forEach(([k,v]) => properties.set(k,v)),
       setProperty: (key, value) => properties.set(key, value)
     }) },
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
