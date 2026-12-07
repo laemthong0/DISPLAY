@@ -34,6 +34,8 @@ test('heartbeat persists two screens, strips aggregate, releases lock and suppor
   const context = vm.createContext({
     PropertiesService: { getScriptProperties: () => ({
       getProperty: key => properties.get(key) || null,
+      getProperties: () => Object.fromEntries(properties),
+      setProperties: values => Object.entries(values).forEach(([k,v]) => properties.set(k,v)),
       setProperty: (key, value) => properties.set(key, value)
     }) },
     LockService: { getScriptLock: () => ({
@@ -44,8 +46,9 @@ test('heartbeat persists two screens, strips aggregate, releases lock and suppor
       createTextOutput: text => ({ setMimeType: () => text }) }
   });
   vm.runInContext(backend, context);
+  const pull = () => JSON.parse(context.doGet({parameter:{mode:'pull_meta', callback:'cb', token:'test-token'}}).slice(3,-2)).meta;
   for (let i = 0; i < 100; i++) {
-    const previous = JSON.parse(properties.get('TV_DISPLAY_META_V1') || '{}');
+    const previous = pull() || {};
     const result = JSON.parse(context.doPost({ postData: { contents: JSON.stringify({
       mode: 'push_meta', token: 'test-token', meta: { wall: { screen: i % 2 + 1 }, updatedAt: i,
         screens: previous.screens }
@@ -53,7 +56,7 @@ test('heartbeat persists two screens, strips aggregate, releases lock and suppor
     assert.equal(result.ok, true);
     assert.equal(locked, false);
   }
-  const stored = JSON.parse(properties.get('TV_DISPLAY_META_V1'));
+  const stored = pull();
   assert.equal(Object.keys(stored.screens).length, 2);
   assert.equal(stored.screens['1'].screens, undefined);
   assert.equal(stored.screens['2'].screens, undefined);
@@ -111,6 +114,7 @@ test('command polling ignores overlap and backs off after failures', async () =>
   let calls = 0;
   let finish;
   const context = vm.createContext({ getControlWebAppUrl: () => 'endpoint', navigator: { onLine: true },
+    WALL_CONFIG: { screen: 1 }, SalesTV: { instance: 'test-display', last: '' },
     remoteControlPollInFlight: false, remoteControlNextPollAt: 0, remoteControlFailures: 0,
     lastRemoteCommandId: null, REMOTE_COMMAND_TIMEOUT_MS: 20000, REMOTE_CONTROL_POLL_MS: 500,
     runJsonp: () => { calls++; return new Promise(resolve => { finish = resolve; }); },
@@ -153,6 +157,7 @@ test('heartbeat coalesces pending snapshots and leaves command traffic a quiet w
 });
 test('successful command polling can resume without the old extra 500ms wait', async () => {
   const context = vm.createContext({ getControlWebAppUrl: () => 'endpoint', navigator: { onLine: true },
+    WALL_CONFIG: { screen: 1 }, SalesTV: { instance: 'test-display', last: '' },
     remoteControlPollInFlight: false, remoteControlNextPollAt: 0, remoteControlFailures: 0,
     lastRemoteCommandId: null, REMOTE_COMMAND_TIMEOUT_MS: 20000, REMOTE_CONTROL_POLL_MS: 250,
     runJsonp: async () => ({ ok: true, command: null }), acceptRemoteCommand: () => {} });
@@ -230,6 +235,8 @@ function backendHarness(initialToken = 'test-token') {
   const context = vm.createContext({
     PropertiesService: { getScriptProperties: () => ({
       getProperty: key => properties.get(key) || null,
+      getProperties: () => Object.fromEntries(properties),
+      setProperties: values => Object.entries(values).forEach(([k,v]) => properties.set(k,v)),
       setProperty: (key, value) => properties.set(key, value)
     }) },
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },

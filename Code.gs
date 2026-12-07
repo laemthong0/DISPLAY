@@ -19,12 +19,13 @@ function doGet(e) {
   }
 
   if (mode === 'pull_meta') {
-    const metaRaw = PropertiesService.getScriptProperties().getProperty(KEY_META);
-    const meta = safeParseJson_(metaRaw, null);
+    const meta = heartbeatDirectory_(PropertiesService.getScriptProperties().getProperties());
     // Keep the control heartbeat fast. The display already publishes the
     // current page list in meta; scanning the spreadsheet here can block the
     // request long enough for the control page's JSONP timeout to expire.
-    return asJsonp(callback, { ok: true, meta: meta });
+    return asJsonp(callback, e.parameter.assist === '1'
+      ? { ok: true, meta: meta, assistProtocol: 1, serverNow: Date.now() }
+      : { ok: true, meta: meta });
   }
 
   if (mode === 'pull_sheet_pages') {
@@ -50,12 +51,15 @@ function doGet(e) {
     const current = safeParseJson_(properties.getProperty(KEY_CMD), null);
     // Multi-device controls must always receive the newest command.
     // Replaying history makes the display process stale commands one by one.
+    const assist = readAssist_(properties, e.parameter);
+    const reply = assist ? { ok: true, command: null, assist: assist } : { ok: true, command: null };
     const receivedAt = Number(current && current.serverReceivedAt || 0);
     if (!current || !current.id || current.id === lastId ||
         !receivedAt || Date.now() - receivedAt > COMMAND_MAX_AGE_MS) {
-      return asJsonp(callback, { ok: true, command: null });
+      return asJsonp(callback, reply);
     }
-    return asJsonp(callback, { ok: true, command: current });
+    reply.command = current;
+    return asJsonp(callback, reply);
   }
 
   return asJsonp(callback, { ok: false, error: 'invalid mode' });
@@ -84,23 +88,13 @@ function doPost(e) {
           }
           PropertiesService.getScriptProperties().setProperty(KEY_SHEET_ID, nextSheetId);
         }
-        const incomingMeta = body.meta && typeof body.meta === 'object' ? body.meta : {};
-        const currentMeta = safeParseJson_(PropertiesService.getScriptProperties().getProperty(KEY_META), {});
-        const currentScreens = currentMeta && currentMeta.screens && typeof currentMeta.screens === 'object'
-          ? currentMeta.screens
-          : {};
-        const screenNumber = Math.max(1, Number(incomingMeta.wall && incomingMeta.wall.screen || 1));
-        // Store a standalone screen snapshot, never the aggregate itself.
-        const snapshot = Object.assign({}, incomingMeta);
-        delete snapshot.screens;
-        currentScreens[String(screenNumber)] = snapshot;
-        const aggregate = Object.assign({}, snapshot, { screens: currentScreens });
-        PropertiesService.getScriptProperties().setProperty(KEY_META, JSON.stringify(aggregate));
-        return asJson({ ok: true });
+        return asJson(storeHeartbeat_(PropertiesService.getScriptProperties(), body.meta));
       } finally {
         lock.releaseLock();
       }
     }
+
+    if (mode === 'push_assist') return asJson(storeAssist_(body.command));
 
     if (mode === 'push_command') {
       const lock = LockService.getScriptLock();
@@ -159,6 +153,116 @@ function doPost(e) {
   } catch (err) {
     return asJson({ ok: false, error: String(err) });
   }
+}
+
+// KEY_META used to be the entire response. It now holds only the latest slot number;
+// rebuild the wire representation on read, never duplicate pages/health in storage.
+const SLOT_PREFIX = 'TV_DISPLAY_SLOT_V2_';
+const CLAIM_MS = 90000;
+function publicSnapshot_(slot, now) {
+  if (!slot || !slot.snapshot) return null;
+  const tv = Object.assign({}, slot.snapshot);
+  if (slot.otherUntil >= now) tv.assistConflict = true;
+  if (tv.assistConflict || !(now - slot.seen <= CLAIM_MS) || tv.health?.online !== true ||
+      tv.assist?.v !== 1 || tv.assist.instance !== slot.owner) delete tv.assist;
+  if (tv.assist) tv.assistSeenAt = slot.seen;
+  return tv;
+}
+
+function heartbeatDirectory_(values) {
+  const latest = safeParseJson_(values[KEY_META], null);
+  if (!Number.isInteger(latest)) {
+    // A pre-upgrade aggregate is useful to ordinary controls but cannot prove uniqueness.
+    if (latest) {
+      delete latest.assist;
+      Object.values(latest.screens || {}).forEach(tv => { if (tv) delete tv.assist; });
+    }
+    return latest;
+  }
+  const screens = {}, now = Date.now();
+  for (let n = 1; n <= 4; n++) {
+    const tv = publicSnapshot_(safeParseJson_(values[SLOT_PREFIX + n], null), now);
+    if (tv) screens[n] = tv;
+  }
+  return screens[latest] ? Object.assign({}, screens[latest], {screens}) : null;
+}
+
+// Called under the same script lock as push_assist. Only two times are needed:
+// newest online claim and expiry of the newest *different* claimant. Repeated
+// beats from one owner never extend the other's lease, even with 3+ claimants.
+function storeHeartbeat_(props, meta) {
+  const snapshot = Object.assign({}, meta);
+  const screen = Number(snapshot.wall?.screen ?? 1);
+  if (!Number.isInteger(screen) || screen < 1 || screen > 4) return {ok:false, error:'invalid screen'};
+  delete snapshot.screens; delete snapshot.assistConflict; delete snapshot.assistSeenAt;
+  const key = SLOT_PREFIX + screen, now = Date.now(), writes = {};
+  const marker = safeParseJson_(props.getProperty(KEY_META), null);
+  let slot;
+  if (Number.isInteger(marker)) slot = safeParseJson_(props.getProperty(key), null);
+  else if (marker) {
+    // Preserve old status. No trustworthy server lease history exists at upgrade:
+    // quarantine previously occupied numbers for one window, including legacy TVs.
+    for (let n = 1; n <= 4; n++) {
+      const old = marker.screens?.[n] || (Number(marker.wall?.screen || 1) === n ? marker : null);
+      const seed = old ? {snapshot:Object.assign({}, old), otherUntil:now + CLAIM_MS} : null;
+      if (seed) delete seed.snapshot.screens;
+      writes[SLOT_PREFIX + n] = JSON.stringify(seed);
+      if (n === screen) slot = seed;
+    }
+  }
+  slot = slot || {};
+  if (snapshot.health?.online === true) {
+    const id = snapshot.assist?.instance;
+    const owner = typeof id === 'string' && /^[a-f0-9]{24}$/.test(id) ? id : 'legacy';
+    if (slot.owner && slot.owner !== owner) {
+      slot.otherUntil = Math.max(slot.otherUntil || 0, slot.seen + CLAIM_MS);
+      writes[ASSIST_PREFIX + screen] = 'null'; // discard undelivered commands for the previous assignment
+    }
+    slot.owner = owner; slot.seen = now;
+  }
+  slot.snapshot = snapshot;
+  writes[key] = JSON.stringify(slot);
+  writes[KEY_META] = String(screen);
+  props.setProperties(writes);
+  return {ok:true};
+}
+
+// Separate bounded mailboxes: a sale never displaces a normal command or reaches a legacy poll.
+const ASSIST_PREFIX = 'TV_ASSIST_V1_';
+const ASSIST_DELIVERY_MS = 15000;
+function readAssist_(properties, params) {
+  if (!/^[1-4]$/.test(params.assistScreen || '') || !/^[a-f0-9]{24}$/.test(params.instance || '')) return null;
+  const cmd = safeParseJson_(properties.getProperty(ASSIST_PREFIX + params.assistScreen), null);
+  if (!cmd || cmd.target !== params.instance || cmd.id === params.lastAssist ||
+      Date.now() - cmd.at > ASSIST_DELIVERY_MS) return null;
+  const tv = publicSnapshot_(safeParseJson_(properties.getProperty(SLOT_PREFIX + params.assistScreen), null), Date.now());
+  return tv?.assist?.instance === cmd.target ? cmd : null;
+}
+
+function storeAssist_(cmd) {
+  const invalid = {ok: false, error: 'assist unavailable'};
+  if (!cmd || !Number.isInteger(cmd.screen) || cmd.screen < 1 || cmd.screen > 4 ||
+      ![cmd.id,cmd.target,cmd.session].every(v => typeof v === 'string' && /^[a-f0-9]{24}$/.test(v)) ||
+      !['start','extend','exit'].includes(cmd.op)) return invalid;
+  const entry = {id: cmd.id, screen: cmd.screen, target: cmd.target, session: cmd.session, op: cmd.op};
+  if (cmd.op === 'start') {
+    if (cmd.id !== cmd.session || typeof cmd.sheet !== 'string' || !cmd.sheet || cmd.sheet.length > 100 ||
+        !Number.isInteger(cmd.row) || cmd.row < 0 || typeof cmd.hash !== 'string' || !/^[a-f0-9]{64}$/.test(cmd.hash)) return invalid;
+    Object.assign(entry, {sheet: cmd.sheet, row: cmd.row, hash: cmd.hash});
+  }
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(3000)) return invalid;
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const tv = publicSnapshot_(safeParseJson_(props.getProperty(SLOT_PREFIX + cmd.screen), null), Date.now());
+    if (tv?.assist?.instance !== cmd.target) return invalid;
+    const key = ASSIST_PREFIX + cmd.screen;
+    const prev = safeParseJson_(props.getProperty(key), null);
+    if (prev && prev.id === cmd.id) return {ok: true};
+    if (cmd.op === 'start' ? tv.assist.session : tv.assist.session !== cmd.session) return invalid;
+    props.setProperty(key, JSON.stringify(Object.assign(entry, {at: Date.now()})));
+    return {ok: true};
+  } finally { lock.releaseLock(); }
 }
 
 function withLiveSheetPages_(meta, sheetId) {

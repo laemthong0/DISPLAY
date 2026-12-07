@@ -5327,6 +5327,11 @@
 </head>
 
 <body>
+  <section id="saleDisplay" class="sale-display" hidden aria-label="โหมดช่วยขายชั่วคราว">
+    <img id="salePhoto" alt="ภาพสินค้าที่เลือก" hidden>
+    <div class="sale-copy"><p id="saleSheet"></p><h1 id="saleName"></h1><p id="saleDetail"></p>
+      <p class="sale-amount"><s id="saleWas"></s> <strong id="salePrice"></strong></p></div>
+  </section>
   <div class="network-badge" id="networkBadge" role="status" aria-live="polite">ออฟไลน์ • ใช้ข้อมูลล่าสุดจากเครื่อง</div>
   <div class="kiosk-prompt" id="kioskPrompt" role="status">แตะหน้าจอ 1 ครั้งเพื่อเต็มจอ</div>
   <div class="bg-shape shape-1"></div>
@@ -5472,6 +5477,9 @@
     </div>
   </div>
 
+  <link rel="stylesheet" href="sales-assist.css">
+  <script src="display-catalog.js"></script>
+  <script src="sales-tv.js"></script>
   <script src="display-config.js?v=display-code-config-v15"></script>
   <script>
     const DEFAULT_SHEET_PAGES = [
@@ -5548,7 +5556,7 @@
     const REMOTE_COMMAND_DEDUPE_TTL_MS = 15000;
     const REMOTE_COMMAND_STALE_GRACE_MS = 250;
     const WALL_SYNC_TICK_GRACE_MS = 90;
-    const APP_VERSION = "display-holiday-footer-v24";
+    const APP_VERSION = "display-sales-assist-v25";
     const VERSION_CHECK_INTERVAL_MS = 60 * 1000;
     const GAS_RETRY_ATTEMPTS = 3;
     const GAS_RETRY_DELAY_MS = 650;
@@ -6402,6 +6410,7 @@
       const payload = {
         updatedAt: Date.now(),
         sheetId: data.sheetId,
+        assist: SalesTV.heartbeat(),
         runtime: {
           kiosk: KIOSK_MODE,
           offline: !navigator.onLine,
@@ -6645,20 +6654,11 @@
     }
 
     function toPriceAmount(value) {
-      const normalized = clean(value)
-        .replace(/[๐-๙]/g, (digit) => String("๐๑๒๓๔๕๖๗๘๙".indexOf(digit)))
-        .replace(/[฿,\s]/g, "")
-        .replace(/บาท|บ\./g, "")
-        .replace(/\.$/, "");
-      return /^\d+(?:\.\d+)?$/.test(normalized) ? Number(normalized) : Number.NaN;
+      return DisplayCatalog.amount(value);
     }
 
     function getValidDiscountPrice(item) {
-      const regularPrice = toPriceAmount(item?.price);
-      const discountedPrice = toPriceAmount(item?.discountPrice);
-      if (!Number.isFinite(discountedPrice) || discountedPrice <= 0) return "";
-      if (Number.isFinite(regularPrice) && discountedPrice >= regularPrice) return "";
-      return formatPrice(discountedPrice);
+      return DisplayCatalog.discount(item);
     }
 
     function renderGrid(products, shape = null, emptyText = "ไม่มีสินค้าในหมวดหมู่นี้", emptyState = {}) {
@@ -7126,48 +7126,7 @@
     }
 
     function parseRows(rows) {
-      if (rows.length > 0 && String(rows[0][0]).includes("ชื่อ")) {
-        rows.shift();
-      }
-
-      const hasExtendedColumns = rows.some((r) => {
-        return [2, 3, 4, 5, 6].some((idx) => clean(r[idx]));
-      });
-      const isCompactPriceSheet = !hasExtendedColumns && rows.some((r) => clean(r[0]) && clean(r[1]));
-
-      const products = isCompactPriceSheet
-        ? rows.map((r) => {
-          const name = clean(r[0]);
-          const price = clean(r[1]);
-          if (!name || !price) return null;
-
-          return {
-            name,
-            detail: "",
-            price: formatPrice(price),
-            discountPrice: "",
-            unit: "",
-            image: "",
-            status: "",
-            subCategory: "",
-            specialBadge: ""
-          };
-        }).filter(Boolean)
-        : rows.map((r) => ({
-          name: clean(r[0]),
-          detail: clean(r[1]),
-          price: formatPrice(r[2]),
-          discountPrice: formatPrice(r[8]),
-          unit: clean(r[3]),
-          image: clean(r[4]),
-          status: clean(r[5]),
-          subCategory: clean(r[6]),
-          specialBadge: clean(r[7])
-        }));
-
-      return products.filter((i) => {
-        return isProductVisible(i);
-      });
+      return DisplayCatalog.parse(rows);
     }
 
     function normalizeStatus(value) {
@@ -7175,25 +7134,7 @@
     }
 
     function isHiddenStatus(value) {
-      const status = normalizeStatus(value);
-
-      if (!status) return false;
-
-      return (
-        status === "ซ่อน" ||
-        status === "ไม่แสดง" ||
-        status === "hide" ||
-        status === "hidden" ||
-        status === "false" ||
-        status === "no" ||
-        status === "n" ||
-        status === "0" ||
-        status === "off" ||
-        status === "ปิด" ||
-        status.includes("ซ่อน") ||
-        status.includes("ไม่แสดง") ||
-        status.includes("hidden")
-      );
+      return DisplayCatalog.hidden(value);
     }
 
     function isProductVisible(item) {
@@ -7575,6 +7516,7 @@
     }
 
     function applyWallSyncedState(now = Date.now()) {
+      if (SalesTV.active) return false;
       if (!WALL_CONFIG.syncEnabled || now < wallSyncHoldUntil) return false;
 
       const slot = getWallSyncedSlot(now);
@@ -7713,12 +7655,7 @@
     }
 
     function formatPrice(val) {
-      const numText = String(val).replace(/,/g, "").replace(/[^\d.-]/g, "");
-      const num = Number(numText);
-
-      return (numText && Number.isFinite(num))
-        ? num.toLocaleString("th-TH", { maximumFractionDigits: 2 })
-        : clean(val);
+      return DisplayCatalog.price(val);
     }
 
     function getProductImageSize(count) {
@@ -7953,6 +7890,7 @@
     function handleRemoteCommand(command, fromBarrier = false) {
       if (!command || !command.action) return;
 
+      SalesTV.restore(); // An ordinary operator command supersedes the transient view.
       const applyAt = Number(command.applyAt || 0);
       if (!fromBarrier && isRemoteNavigationAction(command.action) && applyAt > Date.now()) {
         if (remoteNavigationTimer) clearTimeout(remoteNavigationTimer);
@@ -8078,6 +8016,7 @@
     function bindRemoteControlChannel() {
       window.addEventListener("storage", (event) => {
         if (event.key === AUTO_PLAY_KEY) {
+          SalesTV.restore();
           setAutoPlay(readAutoPlayPreference());
           return;
         }
@@ -8112,13 +8051,14 @@
       runJsonp(endpoint, {
         mode: "pull_command",
         screen: "display",
+        assistScreen: WALL_CONFIG.screen, instance: SalesTV.instance, lastAssist: SalesTV.last,
         lastId: lastRemoteCommandId || ""
       }, REMOTE_COMMAND_TIMEOUT_MS).then((res) => {
         if (!res?.ok) throw new Error(res?.error || "Command request failed");
         remoteControlFailures = 0;
         remoteControlNextPollAt = Date.now();
-        if (!res.command) return;
-        acceptRemoteCommand(res.command);
+        if (res.command) acceptRemoteCommand(res.command);
+        if (res.assist) SalesTV.receive(res.assist);
       }).catch(() => {
         remoteControlFailures = Math.min(remoteControlFailures + 1, 5);
         remoteControlNextPollAt = Date.now() + Math.min(15000, 1000 * 2 ** remoteControlFailures);
@@ -8174,12 +8114,13 @@
       restartPageTimer();
     }
 
-    function restartPageTimer() {
+    function restartPageTimer(preservePage = false) {
       stopPageTimer();
+      if (SalesTV.active) return;
 
       if (!autoPlayEnabled) return;
 
-      if (WALL_CONFIG.enabled && !WALL_CONFIG.syncEnabled && !isAutoPlaySlotEligible(getCurrentAutoPlaySlot())) {
+      if (!preservePage && WALL_CONFIG.enabled && !WALL_CONFIG.syncEnabled && !isAutoPlaySlotEligible(getCurrentAutoPlaySlot())) {
         const nextEligibleSlot = findAutoPlaySlot(1);
         if (nextEligibleSlot) {
           applyAutoPlaySlot(nextEligibleSlot);
