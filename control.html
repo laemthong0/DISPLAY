@@ -3693,10 +3693,11 @@
       grid.innerHTML = "";
       if (!meta || !Array.isArray(meta.pages)) return;
 
-      meta.pages.forEach((p) => {
+      const visiblePages = meta.pages.filter((p) => clean(p.name) !== "แคตตาล็อกสินค้าปุ๋ย");
+      visiblePages.forEach((p, visibleIndex) => {
         const btn = document.createElement("button");
         btn.className = "btn" + (p.index === meta.currentPageIndex ? " active" : "");
-        btn.textContent = `${p.index + 1}. ${p.name}`;
+        btn.textContent = `${visibleIndex + 1}. ${p.name}`;
         btn.onclick = () => {
           applyOptimisticNavigation({
             currentPageIndex: p.index,
