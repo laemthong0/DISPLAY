@@ -2007,16 +2007,19 @@
     </header>
 
     <details id="assistPanel" class="card assist-panel">
-      <summary>โหมดช่วยขายชั่วคราว <small>แสดงสินค้าเฉพาะจอ · 60 วินาที</small></summary>
+      <summary>โหมดช่วยขายชั่วคราว <small>สินค้าเดียวกันบน TV1 และ TV2 · 60 วินาที</small></summary>
       <div class="assist-fields">
-        <label>จอที่จะให้ลูกค้าดู<select id="assistTarget" disabled><option value="">เลือกจอที่ต้องการ</option></select></label>
+        <div class="assist-pair" aria-label="สถานะจอช่วยขาย" role="status">
+          <div><strong>TV1</strong><span id="assistTV1">รอข้อมูล</span></div>
+          <div><strong>TV2</strong><span id="assistTV2">รอข้อมูล</span></div>
+        </div>
         <label>ค้นสูตร ชื่อสินค้า หรือยี่ห้อ<input id="assistQuery" type="search" placeholder="เช่น 15-15-15" disabled></label>
-        <div class="assist-list-head"><span id="assistCount">เลือกจอก่อนค้นสินค้า</span><button id="assistReload" type="button" disabled>โหลดรายการใหม่</button></div>
+        <div class="assist-list-head"><span id="assistCount">รอรายการสินค้า</span><button id="assistReload" type="button" disabled>โหลดรายการใหม่</button></div>
         <div id="assistRows" aria-label="สินค้าที่ตรงกัน"></div>
         <button id="assistMore" class="btn secondary" type="button" hidden>แสดงอีก 50 รายการ</button>
-        <button id="assistStart" class="btn primary" type="button" disabled>แสดงสินค้า 60 วินาที</button>
+        <button id="assistStart" class="btn primary" type="button" disabled>แสดงบน TV1 + TV2 · 60 วินาที</button>
         <div id="assistSession" hidden><strong id="assistSessionLabel"></strong>
-          <div class="row"><button id="assistExtend" class="btn secondary" type="button" disabled>เพิ่ม 60 วินาที</button><button id="assistExit" class="btn secondary" type="button" disabled>กลับหน้าเดิมทันที</button></div>
+          <div class="row"><button id="assistExtend" class="btn secondary" type="button" disabled>เพิ่ม 60 วินาที</button><button id="assistExit" class="btn secondary" type="button" disabled>จบทั้งสองจอ</button></div>
         </div>
         <p id="assistStatus" role="status">รอระบบและจอรุ่นที่รองรับ</p>
       </div>
@@ -2203,7 +2206,7 @@
     const TV_HEARTBEAT_STALE_MS = 90000;
     const AUTO_PLAY_PENDING_MS = 7000;
     const NAVIGATION_PENDING_MS = 10000;
-    const APP_VERSION = "display-sales-assist-v25";
+    const APP_VERSION = "display-sales-pair-v26";
     const VERSION_CHECK_INTERVAL_MS = 60 * 1000;
     const VOICE_TRIGGER_PREFIXES = [
       "เปิด", "โปรด", "พบ", "เปด", "เผิด", "เพิ่ม",
@@ -3495,7 +3498,7 @@
       if (!endpoint) return Promise.resolve(null);
 
       return runJsonp(endpoint, {
-        mode: "pull_meta", assist: '1'
+        mode: "pull_meta", assist: '2'
       }, REMOTE_META_TIMEOUT_MS)
         .then((res) => {
           SalesControl.accept(res);

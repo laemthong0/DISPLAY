@@ -1,255 +1,196 @@
-"""Run from repo root: python tests/sales_browser.py. No HTTP server or network required."""
-import json, mimetypes, subprocess, sys, re
+"""python tests/sales_browser.py — real pages and real GAS handlers; local fixtures only."""
+import json, mimetypes, re, subprocess, sys, time
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qsl
-from collections import Counter
 from playwright.sync_api import sync_playwright, expect
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / 'tests' / 'evidence'
+OUT = ROOT / 'tests/evidence'
 ORIGIN = 'https://display.invalid'
 GAS = 'https://script.google.com/macros/s/LOCAL_FIXTURE_ONLY/exec'
-ASSETS = {'index.html','control.html','favicon.svg','favicon.png','apple-touch-icon.png','showroom.css','display-effects.css','pack-fit.js','holiday-garland.svg','site.webmanifest','version.json','display-catalog.js','sales-tv.js','sales-control.js','sales-assist.css'}
+ASSETS = set('index.html control.html favicon.svg favicon.png apple-touch-icon.png showroom.css display-effects.css pack-fit.js holiday-garland.svg site.webmanifest version.json display-catalog.js sales-tv.js sales-control.js sales-assist.css'.split())
 STATE = '''() => ({sheet:getSheetName(),category:currentMotherSubIndex,page:currentSubPageIndex,filter:productFilterQuery,play:autoPlayEnabled, title:document.querySelector('#heroTitle').textContent, counter:document.querySelector('#pageCounter').textContent})'''
 
-def ok(message): print('PASS',message,flush=True)
+def ok(msg): print('PASS', msg, flush=True)
 
 class Rig:
     def __init__(self, browser, legacy=False):
-        self.browser, self.contexts, self.errors, self.calls = browser, [], [], Counter()
-        self.gas = subprocess.Popen(['node',str(ROOT/'tests/gas-fixture.cjs')]+(['--legacy'] if legacy else []), cwd=ROOT,
-                                    stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding='utf-8')
-    def call(self, **r):
-        self.gas.stdin.write(json.dumps(r)+'\n'); self.gas.stdin.flush()
-        result = json.loads(self.gas.stdout.readline()); assert 'error' not in result, result
+        self.browser, self.errors, self.contexts, self.posts = browser, [], [], []
+        self.gas = subprocess.Popen(['node',str(ROOT/'tests/gas-fixture.cjs')]+(['--legacy'] if legacy else []),cwd=ROOT,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding='utf8')
+    def call(self, **params):
+        self.gas.stdin.write(json.dumps(params)+'\n'); self.gas.stdin.flush()
+        result=json.loads(self.gas.stdout.readline()); assert 'error' not in result,result
         return result['body']
-    def page(self, file, size=(1280,720), old=False, query='', mobile=False):
-        ctx = self.browser.new_context(viewport={'width':size[0],'height':size[1]},is_mobile=mobile,has_touch=mobile,
-                                       service_workers='block', locale='th-TH')
+    def get(self, mode, **more):
+        return json.loads(self.call(method='GET',params=dict(mode=mode,callback='cb',token='local-test',**more))[3:-2])
+    def post(self, mode, **more):
+        return json.loads(self.call(method='POST',body=json.dumps(dict(mode=mode,token='local-test',**more))))
+    def directory(self): return self.get('pull_meta',assist='2')
+    def page(self,file,size=(1280,720),query='',ref=None,mobile=False,clock_skew_ms=None):
+        ctx=self.browser.new_context(viewport=dict(zip(('width','height'),size)),is_mobile=mobile,has_touch=mobile,service_workers='block',locale='th-TH')
         self.contexts.append(ctx)
         def route(r):
-            req=r.request; url=urlsplit(req.url); params=dict(parse_qsl(url.query)); name=url.path.strip('/')
-            if req.url.split('?')[0] == GAS:
-                if req.method == 'POST':
-                    body=req.post_data; self.calls[json.loads(body)['mode']]+=1
-                    r.fulfill(body=self.call(method='POST',body=body),content_type='text/plain'); return
-                self.calls[params.get('mode')]+=1
-                r.fulfill(body=self.call(method='GET',params=params),content_type='application/javascript'); return
-            if url.netloc == 'display.invalid' and name=='display-config.js':
-                r.fulfill(content_type='application/javascript',body='window.DISPLAY_CONFIG='+json.dumps({'controlWebAppUrl':GAS,'controlAuthToken':'local-test'})); return
-            if url.netloc == 'display.invalid' and name in ASSETS:
-                body=subprocess.check_output(['git','show','3f15ad4:'+name],cwd=ROOT) if old else (ROOT/name).read_bytes()
-                r.fulfill(body=body,content_type=mimetypes.guess_type(name)[0] or 'application/octet-stream'); return
-            if url.netloc=='catalog.invalid':
-                fill='#42684d' if name=='elephant.svg' else '#a29b3e'; weight='50' if name=='elephant.svg' else '25'
-                r.fulfill(content_type='image/svg+xml',body=f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 150"><path d="M22 8h76l8 123-7 12H21l-7-12z" fill="{fill}"/><path d="M24 14h72M21 134h78" stroke="white"/><text x="60" y="75" fill="white" text-anchor="middle" font-size="24">{weight} kg</text></svg>');return
-            self.calls['blocked']+=1; r.abort() # including ALL third-party fonts, logos and fallback URLs
-        ctx.route('**/*',route)
-        page=ctx.new_page(); page.on('pageerror',lambda e:self.errors.append(str(e))); page.set_default_timeout(15000)
+            url=urlsplit(r.request.url); name=url.path.strip('/')
+            if r.request.url.split('?')[0]==GAS:
+                if r.request.method=='POST':
+                    body=r.request.post_data; self.posts.append(json.loads(body)); r.fulfill(body=self.call(method='POST',body=body),content_type='text/plain'); return
+                r.fulfill(body=self.call(method='GET',params=dict(parse_qsl(url.query))),content_type='application/javascript');return
+            if url.netloc=='display.invalid' and name=='display-config.js':
+                r.fulfill(body='window.DISPLAY_CONFIG='+json.dumps(dict(controlWebAppUrl=GAS,controlAuthToken='local-test')),content_type='application/javascript');return
+            if url.netloc=='display.invalid' and name in ASSETS:
+                body=subprocess.check_output(['git','show',ref+':'+name],cwd=ROOT) if ref else (ROOT/name).read_bytes()
+                r.fulfill(body=body,content_type=mimetypes.guess_type(name)[0] or 'application/octet-stream');return
+            if url.netloc=='catalog.invalid' and name in ('elephant.svg','leaf.svg'):
+                elephant=name=='elephant.svg';color='#42684d' if elephant else '#a29b3e';kg=50 if elephant else 25
+                r.fulfill(content_type='image/svg+xml',body=f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 150"><path d="M22 8h76l8 123-7 12H21l-7-12z" fill="{color}"/><path d="M24 14h72M21 134h78" stroke="white"/><text x="60" y="75" fill="white" text-anchor="middle" font-size="24">{kg} kg</text></svg>');return
+            r.abort()
+        ctx.route('**/*',route);page=ctx.new_page();page.on('pageerror',lambda e:self.errors.append(str(e)));page.set_default_timeout(16000)
+        if clock_skew_ms is not None:
+            page.clock.install(time=datetime.fromtimestamp(time.time()+clock_skew_ms/1000,timezone.utc))
         page.goto(ORIGIN+'/'+file+query,wait_until='domcontentloaded');return page
-    def close(self):
-        for ctx in self.contexts: ctx.close()
-        self.gas.stdin.close(); self.gas.wait(timeout=5)
-
+    def tv(self,n,**kwargs): return self.page('index.html',query=f'?wallMode=wall&screens=2&screen={n}&sync=0&wallItems=4',**kwargs)
+    def close_page(self,page): self.contexts.remove(page.context);page.context.close()
+    def __enter__(self):return self
+    def __exit__(self,*exc):
+        for ctx in self.contexts:ctx.close()
+        self.gas.stdin.close();self.gas.wait(timeout=5)
+        if not exc[0]: assert not self.errors,self.errors
 
 def prepare(ctrl):
-    ctrl.locator('#assistPanel summary').click()
-    option=ctrl.locator('#assistTarget option').filter(has_text='จอ 2')
-    expect(option).to_have_count(1); ctrl.select_option('#assistTarget',option.get_attribute('value'))
-    expect(ctrl.locator('#assistRows button')).to_have_count(29)
-    ctrl.fill('#assistQuery','(a+)+$');expect(ctrl.locator('#assistRows button')).to_have_count(0)
-    ctrl.fill('#assistQuery','ยิปซัม');expect(ctrl.locator('#assistRows button')).to_contain_text('350')
-    ctrl.fill('#assistQuery','๑๕๑๕๑๕'); rows=ctrl.locator('#assistRows button');expect(rows).to_have_count(2)
-    expect(rows.first).to_contain_text('25 กก.'); expect(rows.last).to_contain_text('50 กก.'); expect(ctrl.locator('#assistStart')).to_be_disabled()
-    rows.last.click(); expect(ctrl.locator('#assistStart')).to_be_enabled()
+    ctrl.locator('#assistPanel summary').click();expect(ctrl.locator('#assistPanel select')).to_have_count(0)
+    rows=ctrl.locator('#assistRows button');expect(rows).to_have_count(29)
+    ctrl.fill('#assistQuery','(a+)+$');expect(rows).to_have_count(0)
+    ctrl.fill('#assistQuery','ยิปซัม');expect(rows).to_contain_text('350')
+    ctrl.fill('#assistQuery','๑๕๑๕๑๕');expect(rows).to_have_count(2);expect(rows.first).to_contain_text('25 กก.');expect(rows.last).to_contain_text('50 กก.')
+    expect(ctrl.locator('#assistStart')).to_be_disabled();rows.last.click();expect(ctrl.locator('#assistStart')).to_be_enabled()
 
-def fits(page,ids):
-    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'horizontal page overflow'
-    for selector in ids:
-        node=page.locator(selector); node.scroll_into_view_if_needed(); box=node.bounding_box(); width=page.viewport_size['width']
-        assert box and box['width']>10 and box['x']>=-1 and box['x']+box['width']<=width+1, (selector,box)
-        assert node.evaluate('e=>{let r=e.getBoundingClientRect();return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}'), 'covered: '+selector
+def fits(page,selectors):
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    for selector in selectors:
+        node=page.locator(selector);node.scroll_into_view_if_needed();box=node.bounding_box()
+        assert box and box['x']>=-1 and box['x']+box['width']<=page.viewport_size['width']+1,(selector,box)
+        assert node.evaluate('e=>{let r=e.getBoundingClientRect();return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}'),selector
 
-def run_case(browser, mobile):
-    rig=Rig(browser); label='mobile' if mobile else 'desktop'
-    try:
-        peer=rig.page('index.html',query='?wall=1&screens=3&screen=1&sync=0'); tv=rig.page('index.html',query='?wall=1&screens=3&screen=2&sync=0&wallItems=4');
-        legacy=rig.page('index.html',old=True,query='?wall=1&screens=3&screen=3&sync=0');
+def confirms(ctrl,text):
+    for n in [1,2]:expect(ctrl.locator('#assistTV'+str(n))).to_have_text(text)
+
+def run_pair(browser,mobile):
+    label='mobile' if mobile else 'desktop'
+    with Rig(browser) as rig:
+        a,b=rig.tv(1),rig.tv(2); third=rig.page('index.html',query='?wall=1&screens=3&screen=3&sync=0')
         ctrl=rig.page('control.html',(390,844) if mobile else (1440,900),mobile=mobile)
-        prepare(ctrl);expect(ctrl.locator('#assistTarget option')).to_have_count(3) # placeholder + two capable TVs
-        fits(ctrl,['#assistTarget','#assistQuery','#assistRows button:last-child','#assistStart']);ctrl.locator('#assistPanel').screenshot(path=str(OUT/(label+'-picker.png')))
-        ok(label+' picker: compact and 9-column rows, hidden excluded, Thai digits, 2 variants, 2 eligible TVs; target/controls fit')
-        tv.wait_for_function("productsCache['แม่ปุ๋ย']?.length===26")
-        # Use real navigation/filter/timer APIs to establish a non-default state. No assist helpers invoked.
-        tv.evaluate("goToMainAndSub(0,1,0);setProductFilter('เดิม');goToMainAndSub(0,1,2)")
-        if mobile: tv.evaluate('setAutoPlay(true)')
-        before=tv.evaluate(STATE); assert before['category']==1 and before['page']==2 and before['filter']=='เดิม' and before['play']==mobile, before
-        other=peer.evaluate(STATE); older=legacy.evaluate(STATE)
-        tv.clock.install();ctrl.click('#assistStart');expect(tv.locator('#saleDisplay')).to_be_visible();expect(tv.locator('#saleDetail')).to_contain_text('ตราหัวช้าง • ถุง 50 กก.')
-        expect(tv.locator('#salePrice')).to_contain_text('850');expect(tv.locator('#saleWas')).to_have_text('920');expect(tv.locator('#salePhoto')).to_have_attribute('src',re.compile('elephant.svg$'))
-        fits(tv,['#salePhoto','#saleName','#salePrice']);tv.screenshot(path=str(OUT/(label+'-tv.png')))
-        expect(ctrl.locator('#assistExtend')).to_be_enabled();assert peer.evaluate(STATE)==other and legacy.evaluate(STATE)==older
-        assert not peer.locator('#saleDisplay').is_visible();ok(label+' selected TV alone presents exact 50 kg image/detail and discounted price; baseline TV unchanged')
+        for t in (a,b):t.wait_for_function("productsCache['แม่ปุ๋ย']?.length===26 && SalesTV.pollReady")
+        prepare(ctrl);confirms(ctrl,'พร้อม');fits(ctrl,['#assistTV1','#assistTV2','#assistRows button:last-child','#assistStart'])
+        ctrl.locator('#assistPanel').screenshot(path=str(OUT/(label+'-picker.png')))
+        a.evaluate("goToMainAndSub(0,1,0);setProductFilter('เดิม');goToMainAndSub(0,1,2)")
+        b.evaluate('goToMainAndSub(1,0,0);setAutoPlay(true)')
+        states=[p.evaluate(STATE) for p in (a,b,third)];assert states[0]['page']==2 and states[0]['category']==1 and states[0]['filter']=='เดิม' and not states[0]['play'] and states[1]['play'],states
+        for p in (a,b):p.clock.install()
+        ctrl.click('#assistStart');confirms(ctrl,'ยืนยันแสดงสินค้าแล้ว')
+        pair=rig.directory()['pair'];assert pair['until']-pair['at']==60000
+        for t in (a,b):
+            expect(t.locator('#saleDetail')).to_have_text('ตราหัวช้าง • ถุง 50 กก.');expect(t.locator('#salePrice')).to_contain_text('850');expect(t.locator('#saleWas')).to_have_text('920')
+            expect(t.locator('#salePhoto')).to_have_attribute('src',re.compile('elephant.svg$'));assert t.evaluate('SalesTV.heartbeat().deadline')==pair['until']
+        assert third.evaluate(STATE)==states[2] and not third.locator('#saleDisplay').is_visible()
+        fits(a,['#salePhoto','#saleName','#salePrice']);a.screenshot(path=str(OUT/(label+'-tv.png')))
+        ok(f'{label}: one exact choice, two matching presentations, same GAS deadline, third unchanged; picker fits')
         if mobile:
-            ctrl.click('#assistExit');expect(tv.locator('#saleDisplay')).to_be_hidden();expect(ctrl.locator('#assistStatus')).to_contain_text('กลับสู่หน้าเดิม'); assert tv.evaluate(STATE)==before
-            tv.clock.fast_forward(31000);tv.wait_for_function('currentSubPageIndex!==2 || currentMotherSubIndex!==1');ok('early exit restores playing page and timer actually advances')
+            ctrl.click('#assistExit');confirms(ctrl,'ยืนยันคืนหน้าเดิมแล้ว');rig.close_page(ctrl)
         else:
-            ctrl.click('#assistExtend');expect(ctrl.locator('#assistSessionLabel')).to_contain_text(re.compile(r'1\d\d วินาที'))
-            ctrl.context.close(); rig.contexts.pop(); tv.clock.fast_forward(61000);expect(tv.locator('#saleDisplay')).to_be_visible();tv.clock.fast_forward(60000)
-            expect(tv.locator('#saleDisplay')).to_be_hidden();assert tv.evaluate(STATE)==before;tv.clock.fast_forward(31000);assert tv.evaluate(STATE)==before
-            ok('extended beyond original minute; controller closed; TV expires by 120s and stopped page/filter/category stay stopped')
-        assert not rig.errors,rig.errors
-    finally: rig.close()
+            ctrl.click('#assistExtend');deadline=pair['until']+60000
+            for t in (a,b):t.wait_for_function('d=>SalesTV.heartbeat().deadline===d',arg=deadline)
+            confirms(ctrl,'ยืนยันแสดงสินค้าแล้ว');ctrl.locator('#assistPanel').screenshot(path=str(OUT/'pair-confirmed.png'));rig.close_page(ctrl)
+            for t in (a,b):
+                t.clock.fast_forward(61000);expect(t.locator('#saleDisplay')).to_be_visible()
+                remaining=t.evaluate('SalesTV.heartbeat().remaining');t.clock.fast_forward(remaining-500);expect(t.locator('#saleDisplay')).to_be_visible();t.clock.fast_forward(600)
+        for i,t in enumerate([a,b]):
+            expect(t.locator('#saleDisplay')).to_be_hidden();assert t.evaluate(STATE)==states[i],(states[i],t.evaluate(STATE))
+        a.clock.fast_forward(31000);assert a.evaluate(STATE)==states[0]
+        b.clock.fast_forward(31000);b.wait_for_function('s=>getSheetName()!==s.sheet || currentSubPageIndex!==s.page || currentMotherSubIndex!==s.category',arg=states[1])
+        ok(label+': '+('shared early end' if mobile else 'exact +60000ms; both expire at extended boundary with remote closed')+'; each previous page restored; stopped stays put, playing advances')
 
-def compatibility(browser):
-    # Actual baseline GAS must not advertise assist, even with a new TV heartbeat.
-    rig=Rig(browser,legacy=True)
-    try:
-        tv=rig.page('index.html'); remote=rig.page('control.html'); remote.locator('#assistPanel summary').click()
-        remote.wait_for_function('meta?.health?.online===true');expect(remote.locator('#assistStart')).to_be_disabled();expect(remote.locator('#assistTarget option')).to_have_count(1)
-        remote.click('#btnAutoPlayOn');tv.wait_for_function('autoPlayEnabled===true');assert not tv.locator('#saleDisplay').is_visible()
-        assert rig.calls['push_assist']==0 and not rig.errors;ok('baseline GAS + new clients: no assist target, ordinary autoplay still works')
-    finally: rig.close()
-    rig=Rig(browser)
-    try:
-        tv=rig.page('index.html',query='?wall=1&screen=2&screens=2&sync=1'); remote=rig.page('control.html');prepare(remote)
-        rig.call(method='editFixture',detail='เปลี่ยนขนาดถุง <b>50</b>')
-        remote.click('#assistStart');expect(remote.locator('#assistStatus')).to_contain_text('จอไม่รับรายการนี้');expect(tv.locator('#saleDisplay')).to_be_hidden()
-        ok('edited catalog row rejected, no fallback to another same-formula product')
-        remote.click('#assistReload');row=remote.locator('#assistRows button').filter(has_text='เปลี่ยนขนาดถุง');row.click()
-        expect(row.locator('b')).to_have_count(0)
-        assert remote.evaluate("DisplayCatalog.photo('file:///etc/passwd') === '' && DisplayCatalog.photo('https://catalog.invalid/ok') !== ''")
-        ok('markup in package detail is literal, non-web image URL refused, HTTPS image allowed')
-        old=rig.page('control.html',old=True);old.click('#btnAutoPlayOn');tv.wait_for_function('autoPlayEnabled===true');ok('actual baseline controller -> new GAS -> new TV: legacy play command delivered')
-        tv.clock.install();remote.click('#assistStart');expect(tv.locator('#saleDisplay')).to_be_visible();before=tv.evaluate(STATE)
-        remote.context.close();rig.contexts.remove(remote.context);old.context.close();rig.contexts.remove(old.context)
-        remaining=tv.evaluate('SalesTV.heartbeat().remaining');assert 55000<=remaining<=60000
-        tv.clock.fast_forward(remaining-2500);expect(tv.locator('#saleDisplay')).to_be_visible();tv.clock.fast_forward(2600)
-        expect(tv.locator('#saleDisplay')).to_be_hidden();assert tv.evaluate(STATE)==before;ok('unextended 60s expires on synchronized wall without either controller; original playing state restored')
-        assert not rig.errors,rig.errors
-    finally: rig.close()
+def offline(browser):
+    with Rig(browser) as rig:
+        a,b=rig.tv(1),rig.tv(2);ctrl=rig.page('control.html',(390,844),mobile=True);prepare(ctrl);confirms(ctrl,'พร้อม')
+        # Real browser offline event + sever transport. Only GAS time advances to age the lease.
+        b.context.set_offline(True);b.context.route(GAS+'*',lambda r:r.abort());b.wait_for_function('!navigator.onLine');
+        rig.call(method='clock',advance=91000);a.evaluate('publishControlMeta(1,1)');expect(ctrl.locator('#assistTV2')).to_have_text('ไม่พบจอออนไลน์');expect(ctrl.locator('#assistTV1')).to_have_text('พร้อม')
+        ctrl.fill('#assistQuery','หัวช้าง');ctrl.locator('#assistRows button').click();a.clock.install();ctrl.click('#assistStart')
+        expect(ctrl.locator('#assistTV1')).to_have_text('ยืนยันแสดงสินค้าแล้ว');expect(ctrl.locator('#assistTV2')).to_have_text('ไม่พบจอออนไลน์');expect(b.locator('#saleDisplay')).to_be_hidden()
+        cmd=rig.directory()['pair'];assert cmd['members']==[a.evaluate('SalesTV.instance'),None]
+        ctrl.locator('#assistPanel').screenshot(path=str(OUT/'mobile-one-offline.png'))
+        b.context.unroute(GAS+'*');b.context.set_offline(False);b.evaluate('publishControlMeta(1,1)');expect(ctrl.locator('#assistTV2')).to_have_text('ไม่ได้ร่วมรอบนี้')
+        expect(b.locator('#saleDisplay')).to_be_hidden();assert 'assist' not in rig.get('pull_command',protocol='2',assistScreen='2',instance=b.evaluate('SalesTV.instance'))
+        rig.close_page(ctrl);remaining=a.evaluate('SalesTV.heartbeat().remaining');assert 45000<remaining<=60000
+        a.clock.fast_forward(remaining-400);expect(a.locator('#saleDisplay')).to_be_visible();a.clock.fast_forward(500);expect(a.locator('#saleDisplay')).to_be_hidden()
+        ok('one offline: TV1 alone confirms, TV2 skipped even after reconnect; unextended 60s boundary without controller')
+
+def recent_disconnect(browser):
+    with Rig(browser) as rig:
+        a,b=rig.tv(1),rig.tv(2);ctrl=rig.page('control.html');prepare(ctrl);confirms(ctrl,'พร้อม')
+        b.context.route(GAS+'*',lambda r:r.abort());b.context.set_offline(True);b.wait_for_function('!navigator.onLine && !SalesTV.pollReady')
+        ctrl.click('#assistStart');expect(ctrl.locator('#assistTV1')).to_have_text('ยืนยันแสดงสินค้าแล้ว');expect(ctrl.locator('#assistTV2')).to_have_text('รอจอยืนยัน')
+        pair=rig.directory()['pair'];assert pair['members'][1]==b.evaluate('SalesTV.instance')
+        b.context.unroute(GAS+'*');b.context.set_offline(False);b.wait_for_function('SalesTV.pollReady');assert rig.directory()['serverNow']-pair['at']<15000
+        b.wait_for_timeout(1500);expect(b.locator('#saleDisplay')).to_be_hidden();assert not b.evaluate('SalesTV.heartbeat().session')
+        ctrl.click('#assistExit');expect(a.locator('#saleDisplay')).to_be_hidden();ok('recent disconnect: fresh lease is not an acknowledgement; reconnect inside delivery window does not replay start')
+
+def versions(browser):
+    with Rig(browser,legacy=True) as rig:
+        tv=rig.tv(1);ctrl=rig.page('control.html');ctrl.locator('#assistPanel summary').click();ctrl.wait_for_function('meta?.health?.online===true')
+        expect(ctrl.locator('#assistStart')).to_be_disabled();ctrl.click('#btnAutoPlayOn');tv.wait_for_function('autoPlayEnabled');assert not any(r['mode']=='push_pair' for r in rig.posts)
+        ok('old GAS: new controller cannot send a sale; ordinary playback still works')
+    with Rig(browser) as rig:
+        a,b=rig.tv(1),rig.tv(2,ref='32843dc');ctrl=rig.page('control.html');prepare(ctrl);expect(ctrl.locator('#assistTV2')).to_have_text('จอรุ่นเดิมหรือไม่รองรับ')
+        rig.call(method='editFixture',detail='<script>alert(1)</script> ถุง 50 กก.');ctrl.click('#assistStart');expect(ctrl.locator('#assistTV1')).to_have_text('จอไม่รับคำสั่ง');expect(a.locator('#saleDisplay')).to_be_hidden();expect(b.locator('#saleDisplay')).to_be_hidden()
+        ctrl.click('#assistExit');expect(ctrl.locator('#assistSession')).to_be_hidden();ctrl.click('#assistReload');row=ctrl.locator('#assistRows button').filter(has_text='<script>');expect(row).to_have_count(1);assert row.locator('script').count()==0
+        assert ctrl.evaluate("DisplayCatalog.photo('file:///etc/passwd') === '' && DisplayCatalog.photo('https://catalog.invalid/ok') !== ''")
+        old=rig.page('control.html',ref='32843dc');old.locator('#assistPanel summary').click();expect(old.locator('#assistStart')).to_be_disabled();old.click('#btnAutoPlayOn');a.wait_for_function('autoPlayEnabled');b.wait_for_function('autoPlayEnabled')
+        ok('v25 TV skipped, old controller cannot single-target; ordinary play works; changed variant rejected, markup literal, unsafe image URL refused')
 
 def guards(browser):
-    rig=Rig(browser)
-    try:
-        def post(mode, **fields):
-            return json.loads(rig.call(method='POST',body=json.dumps(dict(mode=mode,token='local-test',**fields))))
-        def pull(**fields):
-            return json.loads(rig.call(method='GET',params=dict(mode='pull_command',token='local-test',callback='cb',**fields))[3:-2])
-        target='a'*24; session='c'*24
-        meta={'wall':{'screen':2},'sheetId':'fixture','assist':{'v':1,'instance':target,'session':''},'health':{'online':True},'pages':[]}
-        cmd={'id':session,'session':session,'op':'start','target':target,'screen':2,'row':0,'sheet':'A','hash':'0'*64}
-        post('push_meta',meta=meta);post('push_command',command={'id':'legacy','action':'prev'})
-        for bad in [dict(target='b'*24),dict(screen=1),dict(row=-1)]:assert not post('push_assist',command=cmd|bad)['ok']
-        assert post('push_assist',command=cmd)['ok'];assert 'assist' not in pull();assert pull()['command']['id']=='legacy'
-        assert 'assist' not in pull(assistScreen='2',instance='b'*24);assert pull(assistScreen='2',instance=target)['assist']['session']==session
-        assert 'assist' not in pull(assistScreen='2',instance=target,lastAssist=session)
-        meta['assist']['session']=session;post('push_meta',meta=meta)
-        assert not post('push_assist',command=cmd|dict(op='exit',id='e'*24,session='b'*24))['ok']
-        assert post('push_assist',command=cmd|dict(op='extend',id='f'*24))['ok']
-        meta['health']['online']=False;post('push_meta',meta=meta);assert not post('push_assist',command=cmd)['ok']
-        remote=rig.page('control.html'); remote.locator('#assistPanel summary').click();expect(remote.locator('#assistStatus')).to_contain_text('ไม่พบจอออนไลน์');expect(remote.locator('#assistTarget')).to_be_disabled()
-        meta['health']['online']=True;post('push_meta',meta=meta);remote.click('#btnReloadMeta');expect(remote.locator('#assistTarget')).to_be_enabled();remote.select_option('#assistTarget',target)
-        # Freeze the last good directory and advance this controller only: no new remote heartbeat.
-        remote.context.route(GAS+'*',lambda r:r.abort());remote.clock.install();remote.clock.fast_forward(91000)
-        expect(remote.locator('#assistTarget')).to_be_disabled();assert remote.locator('#assistTarget').input_value()=='';expect(remote.locator('#assistExtend')).to_be_disabled()
-        ok('target/session mismatch rejected, old poll shape and normal command preserved, duplicate not redelivered, offline/stale targets disabled')
-    finally:rig.close()
-
-def heartbeat_gates(browser):
-    rig=Rig(browser)
-    def post(mode, **fields):
-        return json.loads(rig.call(method='POST',body=json.dumps(dict(mode=mode,token='local-test',**fields))))
-    def get(mode, **fields):
-        return json.loads(rig.call(method='GET',params=dict(mode=mode,token='local-test',callback='cb',**fields))[3:-2])
-    def advance(ms): rig.call(method='clock',advance=ms)
-    try:
-        source=rig.page('index.html',query='?wall=1&screens=4&screen=1&sync=0')
-        source.wait_for_function("productsCache['แม่ปุ๋ย']?.length===26")
-        sample=source.evaluate('''() => { data.sheetPages=[...DEFAULT_SHEET_PAGES]; publishControlMeta(4,7);
-          return JSON.parse(localStorage.getItem(CONTROL_META_KEY)); }''')
-        source.context.close(); rig.contexts.clear(); rig.close(); rig=Rig(browser)
-        # Four distinct publishers, full real page payload, defaults rather than the three fixture tabs.
-        beats={}; session='f'*24
-        for n in range(1,5):
-            tv=json.loads(json.dumps(sample)); tv['wall']['screen']=n; tv['assist']['instance']=str(n)*24
-            tv['health']['displayId']=tv['runtime']['displayId']='screen-'+str(n)
-            tv['runtime']['displayLabel']=f'จอ {n}/4'; tv['currentSubPageIndex']=n-1
-            if n==3: tv['assist'].update(session=session,remaining=58000,last=session,result='ok')
-            beats[n]=tv
-            assert post('push_meta',meta=tv)['ok']
-        legacy=get('pull_meta'); directory=get('pull_meta',assist='1'); actual=legacy['meta']
-        assert set(legacy)=={'ok','meta'} and actual==directory['meta'] and directory['assistProtocol']==1
-        assert actual['wall']['screen']==4 and len(actual['screens'])==4 and len(sample['pages'])==8
-        for n,tv in beats.items():
-            stored=dict(actual['screens'][str(n)]); assert stored.pop('assistSeenAt')>0 and stored==tv
-        compact=lambda obj:len(json.dumps(obj,ensure_ascii=False,separators=(',',':')).encode('utf-8'))
-        nbytes=compact(actual); quota=rig.call(method='quota'); assert nbytes>quota['limit']>=quota['peak'] and not quota['rejected']
-        extend=dict(id='a'*24,op='extend',screen=3,target='3'*24,session=session)
-        assert post('push_assist',command=extend)['ok']; assert get('pull_command',assistScreen='3',instance='3'*24)['assist']['id']==extend['id']
-        old=rig.page('control.html',old=True); old.wait_for_function('Object.keys(meta?.screens || {}).length===4 && meta.pages.length===8')
-        ok(f"quota: four full heartbeats, eight default Thai pages, active sale/extend; {nbytes:,} UTF-8 bytes on wire, largest property {quota['peak']:,}/{quota['limit']:,}; baseline controller reads all four")
-        old.context.close();rig.contexts.clear()
-        # A queued command must not be delivered once a second claimant appears.
-        def start(n,target):
-            return dict(id=session,session=session,op='start',screen=n,target=target,sheet='แม่ปุ๋ย',row=0,hash='0'*64)
-        cmd=start(4,'4'*24); assert post('push_assist',command=cmd)['ok']
-        remote=rig.page('control.html'); remote.locator('#assistPanel summary').click()
-        remote.select_option('#assistTarget','4'*24); expect(remote.locator('#assistQuery')).to_be_enabled()
-        second=json.loads(json.dumps(beats[4])); second['assist']['instance']='b'*24
-        def disputed(meta):
-            assert post('push_meta',meta=meta)['ok']; tv=get('pull_meta',assist='1')['meta']['screens']['4']
-            assert tv['assistConflict'] and 'assist' not in tv
-            for who in ['4'*24,'b'*24]:
-                for op in ['start','extend','exit']:
-                    assert not post('push_assist',command=start(4,who)|dict(op=op))['ok']
-                assert 'assist' not in get('pull_command',assistScreen='4',instance=who)
-        disputed(second); disputed(beats[4]); disputed(second)
-        remote.click('#btnReloadMeta'); expect(remote.locator('#assistStatus')).to_contain_text('เลขจอซ้ำ')
-        expect(remote.locator('#assistTarget option')).to_have_count(4);assert remote.locator('#assistTarget').input_value()==''
-        expect(remote.locator('#assistStart')).to_be_disabled(); assert post('push_assist',command=start(2,'2'*24))['ok']
-        ok('duplicate capable TVs on 4: selection cleared, both targets rejected in both write orders, queued command suppressed; other slots unaffected')
-        # A third/legacy TV has no instance. Never let the next v1 beat mask it.
-        legacy_tv={k:v for k,v in beats[4].items() if k!='assist'}; disputed(legacy_tv); advance(45000); disputed(second)
-        advance(35000); disputed(second); advance(12000)
-        tv=get('pull_meta',assist='1')['meta']['screens']['4']; assert tv['assist']['instance']=='b'*24 and 'assistConflict' not in tv
-        remote.click('#btnReloadMeta'); remote.select_option('#assistTarget','b'*24)
-        assert not post('push_assist',command=cmd)['ok']; recovered=start(4,'b'*24); assert post('push_assist',command=recovered)['ok']
-        assert get('pull_command',assistScreen='4',instance='b'*24)['assist']['target']==recovered['target']
-        ok('mixed version: legacy and two capable contenders; survivor selectable and receives exact command after other leases expire, former target rejected')
-        assert not rig.errors,rig.errors
-        rig.close();rig=Rig(browser)
-        # Only one legacy TV and one capable TV: a fresh anonymous claim alone must block it.
-        assert post('push_meta',meta=legacy_tv)['ok']; advance(60000)
-        second['assist']['session']=session
-        for heartbeat in [second,legacy_tv,second]:
-            disputed(heartbeat)  # including extend/exit for this real, current session
-        advance(45000);disputed(second)  # duplicate's renewed lease, not time since first conflict
-        advance(46000);assert post('push_assist',command=extend|dict(screen=4,target='b'*24))['ok']
-        ok('legacy-only rival: legacy-first, capable-first and repeated heartbeats block even current-session extend/exit; survivor recovers without restarting')
-        rig.close();rig=Rig(browser)
-        second['assist']['session']=''
-        sibling=dict(legacy_tv,wall=dict(legacy_tv['wall'],screen=1))
-        baseline=dict(legacy_tv,screens={'4':legacy_tv,'1':sibling});rig.call(method='seedLegacy',meta=baseline)
-        assert get('pull_meta')['meta']==baseline
-        assert post('push_meta',meta=second)['ok'] and not post('push_assist',command=recovered)['ok']
-        assert post('push_meta',meta=beats[2])['ok']; assert set(get('pull_meta')['meta']['screens'])=={'1','2','4'}
-        preserved=get('pull_meta')['meta']['screens']['1']; assert preserved.pop('assistConflict') and preserved==sibling
-        advance(91000);assert post('push_meta',meta=second)['ok'] and post('push_assist',command=recovered)['ok']
-        # Negative control: fewer than 9K characters, but too many UTF-8 bytes. Same fixture put() as GAS writes.
-        try: rig.call(method='seedLegacy',meta={'pages':'ก'*3100})
-        except AssertionError as err: assert 'property exceeds 9 KiB' in str(err)
-        else: raise AssertionError('fixture accepted oversize property')
-        assert rig.call(method='quota')['rejected']==1
-        ok('migration: existing legacy status retained, occupied number quarantined then recovered; quota fixture rejects 3,100 Thai characters by encoded bytes')
-        assert not rig.errors,rig.errors
-    finally: rig.close()
+    with Rig(browser) as rig:
+        t=rig.tv(1);t.wait_for_function("productsCache['แม่ปุ๋ย']?.length===26");sample=t.evaluate('''() => {data.sheetPages=[...DEFAULT_SHEET_PAGES];publishControlMeta(4,7);return JSON.parse(localStorage.getItem(CONTROL_META_KEY));}''')
+    with Rig(browser) as rig:
+        beats=[]
+        for n in [1,2,3,4]:
+            tv=json.loads(json.dumps(sample));tv['assist'].update(managed=n if n<=2 else 0,instance=str(n)*24);tv['wall']['screen']=n;beats.append(tv);assert rig.post('push_meta',meta=tv)['ok']
+        d=rig.directory();legacy=rig.get('pull_meta');assert set(legacy)=={'ok','meta'} and legacy['meta']==d['meta'] and len(d['meta']['screens'])==4 and len(sample['pages'])==8
+        size=len(json.dumps(legacy['meta'],ensure_ascii=False,separators=(',',':')).encode());quota=rig.call(method='quota');assert size>quota['limit']>=quota['peak'] and not quota['rejected']
+        now=d['serverNow'];ids=['1'*24,'2'*24];sid='a'*24
+        cmd=dict(id=sid,session=sid,op='start',members=ids,previous='',sentAt=now,sheetId=sample['sheetId'],row=0,sheet=sample['pages'][0]['name'],hash='0'*64)
+        def send(**changes):return rig.post('push_pair',command=cmd|changes)['ok']
+        def pull(n,who,**params):return rig.get('pull_command',protocol='2',assistScreen=str(n),instance=who,**params)
+        for invalid in [dict(members=[ids[0],None]),dict(members=ids+['3'*24]),dict(members=ids[::-1]),dict(previous='b'*24),dict(row=-1),dict(sentAt=now-16000),dict(sheetId='wrong')]:assert not send(**invalid)
+        assert send();assert not rig.post('push_assist',command=cmd)['ok'];assert 'assist' not in rig.get('pull_command',assistScreen='1',instance=ids[0]);assert 'assist' not in pull(3,'3'*24)
+        assert 'assist' not in pull(1,ids[1]);assert 'assist' not in pull(1,ids[0],lastAssist=sid);assert pull(2,ids[1])['assist']['session']==sid
+        beats[1]['assist'].update(session=sid,last=sid,result='ok');assert rig.post('push_meta',meta=beats[1])['ok']
+        assert not send(id='b'*24,op='extend',previous=sid)  # TV1 still has its 15s start window
+        rival=json.loads(json.dumps(beats[0]));rival['assist']['instance']='f'*24
+        for beat in [rival,beats[0],{k:v for k,v in rival.items() if k!='assist'},beats[0]]:
+            assert rig.post('push_meta',meta=beat)['ok'];assert rig.directory()['meta']['screens']['1']['assistConflict'];assert 'assist' not in pull(1,ids[0]);assert 'assist' not in pull(1,'f'*24)
+        assert rig.directory()['pair']['members']==[None,ids[1]]
+        ext=dict(id='b'*24,op='extend',previous=sid);assert send(**ext);deadline=rig.directory()['pair']['until'];assert send(**ext) and rig.directory()['pair']['until']==deadline
+        assert not send(**(ext|dict(id='c'*24)));assert not send(**(ext|dict(previous='b'*24,id='c'*24,session='c'*24)));assert 'assist' not in pull(1,ids[0]);assert pull(2,ids[1])['assist']['until']==deadline
+        rig.call(method='clock',advance=15001);assert 'assist' not in pull(2,ids[1]);rig.call(method='clock',advance=80000);assert rig.post('push_meta',meta=beats[0])['ok'];assert not rig.directory()['meta']['screens']['1'].get('assistConflict');assert 'assist' not in pull(1,ids[0])
+        ok(f'GAS: fixed pair membership, old/third/wrong instance blocked; concurrent/stale revisions rejected, retry extends only once; conflict revokes member, no late delivery. Full four-slot status {size} bytes, max property {quota["peak"]}/9216')
+    with Rig(browser) as rig:
+        legacy={k:v for k,v in sample.items() if k!='assist'};baseline=dict(legacy,screens={'1':legacy});rig.call(method='seedLegacy',meta=baseline);assert rig.get('pull_meta')['meta']==baseline
+        assert rig.post('push_meta',meta=beats[0])['ok'] and rig.directory()['meta']['screens']['1']['assistConflict'];rig.call(method='clock',advance=91000);assert rig.post('push_meta',meta=beats[0])['ok'];assert not rig.directory()['meta']['screens']['1'].get('assistConflict')
+        try:rig.call(method='seedLegacy',meta={'pages':'ก'*3100})
+        except AssertionError as e:assert 'property exceeds 9 KiB' in str(e)
+        else:raise AssertionError('quota not enforced')
+        ok('legacy storage migration quarantines occupied slots; UTF-8 quota enforced')
+    with Rig(browser) as rig:
+        a,b=rig.tv(1),rig.tv(2);ctrl=rig.page('control.html');prepare(ctrl)
+        extra=rig.page('index.html');expect(ctrl.locator('#assistTV1')).to_have_text('เลขจอซ้ำ · ไม่ส่ง');assert extra.evaluate('SalesTV.managed()')==0
+        ctrl.fill('#assistQuery','หัวช้าง');ctrl.locator('#assistRows button').click();ctrl.click('#assistStart');expect(ctrl.locator('#assistTV2')).to_have_text('ยืนยันแสดงสินค้าแล้ว');expect(a.locator('#saleDisplay')).to_be_hidden();expect(extra.locator('#saleDisplay')).to_be_hidden()
+        ok('unassigned default page colliding with TV1: TV1 and extra page untouched; only TV2 confirms')
 
 def main():
     OUT.mkdir(exist_ok=True);sys.stdout.reconfigure(encoding='utf-8')
     with sync_playwright() as p:
-        browser=p.chromium.launch(args=['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND'])
-        print('Chromium',browser.version,'; routing: fulfill or abort only',flush=True)
-        run_case(browser,False);run_case(browser,True);compatibility(browser);guards(browser);heartbeat_gates(browser)
-        browser.close()
-if __name__=='__main__': main()
+        b=p.chromium.launch(args=['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND']);print('Chromium',b.version,'| local fulfill/abort only; SW blocked',flush=True)
+        run_pair(b,False);run_pair(b,True);offline(b);recent_disconnect(b);versions(b);guards(b);b.close()
+if __name__=='__main__':main()

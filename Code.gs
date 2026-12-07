@@ -19,12 +19,13 @@ function doGet(e) {
   }
 
   if (mode === 'pull_meta') {
-    const meta = heartbeatDirectory_(PropertiesService.getScriptProperties().getProperties());
+    const values = PropertiesService.getScriptProperties().getProperties();
+    const meta = heartbeatDirectory_(values);
     // Keep the control heartbeat fast. The display already publishes the
     // current page list in meta; scanning the spreadsheet here can block the
     // request long enough for the control page's JSONP timeout to expire.
-    return asJsonp(callback, e.parameter.assist === '1'
-      ? { ok: true, meta: meta, assistProtocol: 1, serverNow: Date.now() }
+    return asJsonp(callback, e.parameter.assist === '2'
+      ? { ok: true, meta, assistProtocol: 2, pair: safeParseJson_(values[PAIR_KEY], null), serverNow: Date.now() }
       : { ok: true, meta: meta });
   }
 
@@ -53,6 +54,7 @@ function doGet(e) {
     // Replaying history makes the display process stale commands one by one.
     const assist = readAssist_(properties, e.parameter);
     const reply = assist ? { ok: true, command: null, assist: assist } : { ok: true, command: null };
+    if (e.parameter.protocol === '2') reply.serverNow = Date.now();
     const receivedAt = Number(current && current.serverReceivedAt || 0);
     if (!current || !current.id || current.id === lastId ||
         !receivedAt || Date.now() - receivedAt > COMMAND_MAX_AGE_MS) {
@@ -94,7 +96,7 @@ function doPost(e) {
       }
     }
 
-    if (mode === 'push_assist') return asJson(storeAssist_(body.command));
+    if (mode === 'push_pair') return asJson(storePair_(body.command));
 
     if (mode === 'push_command') {
       const lock = LockService.getScriptLock();
@@ -164,8 +166,8 @@ function publicSnapshot_(slot, now) {
   const tv = Object.assign({}, slot.snapshot);
   if (slot.otherUntil >= now) tv.assistConflict = true;
   if (tv.assistConflict || !(now - slot.seen <= CLAIM_MS) || tv.health?.online !== true ||
-      tv.assist?.v !== 1 || tv.assist.instance !== slot.owner) delete tv.assist;
-  if (tv.assist) tv.assistSeenAt = slot.seen;
+      tv.assist?.v !== 2 || tv.assist.instance !== slot.owner) delete tv.assist;
+  tv.assistSeenAt = slot.seen || 0;
   return tv;
 }
 
@@ -214,12 +216,13 @@ function storeHeartbeat_(props, meta) {
   if (snapshot.health?.online === true) {
     const id = snapshot.assist?.instance;
     const owner = typeof id === 'string' && /^[a-f0-9]{24}$/.test(id) ? id : 'legacy';
-    if (slot.owner && slot.owner !== owner) {
+    if ((slot.owner && slot.owner !== owner) || (slot.seen && now - slot.seen > CLAIM_MS)) {
       slot.otherUntil = Math.max(slot.otherUntil || 0, slot.seen + CLAIM_MS);
-      writes[ASSIST_PREFIX + screen] = 'null'; // discard undelivered commands for the previous assignment
+      revokePairMember_(props, writes, screen);
     }
     slot.owner = owner; slot.seen = now;
   }
+  if (!snapshot.health?.online || snapshot.assist?.managed !== screen) revokePairMember_(props, writes, screen);
   slot.snapshot = snapshot;
   writes[key] = JSON.stringify(slot);
   writes[KEY_META] = String(screen);
@@ -227,41 +230,67 @@ function storeHeartbeat_(props, meta) {
   return {ok:true};
 }
 
-// Separate bounded mailboxes: a sale never displaces a normal command or reaches a legacy poll.
-const ASSIST_PREFIX = 'TV_ASSIST_V1_';
+// One server-owned session. Members are frozen on start and can only be revoked,
+// never reassigned. Legacy polls and the ordinary command mailbox are separate.
+const PAIR_KEY = 'TV_ASSIST_PAIR_V2';
 const ASSIST_DELIVERY_MS = 15000;
-function readAssist_(properties, params) {
-  if (!/^[1-4]$/.test(params.assistScreen || '') || !/^[a-f0-9]{24}$/.test(params.instance || '')) return null;
-  const cmd = safeParseJson_(properties.getProperty(ASSIST_PREFIX + params.assistScreen), null);
-  if (!cmd || cmd.target !== params.instance || cmd.id === params.lastAssist ||
-      Date.now() - cmd.at > ASSIST_DELIVERY_MS) return null;
-  const tv = publicSnapshot_(safeParseJson_(properties.getProperty(SLOT_PREFIX + params.assistScreen), null), Date.now());
-  return tv?.assist?.instance === cmd.target ? cmd : null;
+function revokePairMember_(props, writes, screen) {
+  if (screen !== 1 && screen !== 2) return;
+  const pair = safeParseJson_(props.getProperty(PAIR_KEY), null);
+  if (!pair?.members[screen-1]) return;
+  pair.members[screen-1] = null;
+  writes[PAIR_KEY] = JSON.stringify(pair);
 }
-
-function storeAssist_(cmd) {
-  const invalid = {ok: false, error: 'assist unavailable'};
-  if (!cmd || !Number.isInteger(cmd.screen) || cmd.screen < 1 || cmd.screen > 4 ||
-      ![cmd.id,cmd.target,cmd.session].every(v => typeof v === 'string' && /^[a-f0-9]{24}$/.test(v)) ||
-      !['start','extend','exit'].includes(cmd.op)) return invalid;
-  const entry = {id: cmd.id, screen: cmd.screen, target: cmd.target, session: cmd.session, op: cmd.op};
-  if (cmd.op === 'start') {
-    if (cmd.id !== cmd.session || typeof cmd.sheet !== 'string' || !cmd.sheet || cmd.sheet.length > 100 ||
-        !Number.isInteger(cmd.row) || cmd.row < 0 || typeof cmd.hash !== 'string' || !/^[a-f0-9]{64}$/.test(cmd.hash)) return invalid;
-    Object.assign(entry, {sheet: cmd.sheet, row: cmd.row, hash: cmd.hash});
-  }
+function pairSlot_(props, n, now) {
+  const tv = publicSnapshot_(safeParseJson_(props.getProperty(SLOT_PREFIX+n), null), now);
+  return tv?.wall?.enabled && tv.wall.screens === 2 && tv.wall.screen === n && tv.assist?.managed === n &&
+    tv.sheetId && typeof tv.assist.instance === 'string' && /^[a-f0-9]{24}$/.test(tv.assist.instance) ? tv : null;
+}
+function readAssist_(props, p) {
+  if (p.protocol !== '2' || !/^[12]$/.test(p.assistScreen)) return null;
+  const now = Date.now(), n = Number(p.assistScreen), pair = safeParseJson_(props.getProperty(PAIR_KEY), null);
+  if (!pair || pair.id === p.lastAssist || !pair.members[n-1] || pair.members[n-1] !== p.instance ||
+      now - pair.at >= ASSIST_DELIVERY_MS || (pair.op !== 'exit' && now >= pair.until) ||
+      pairSlot_(props,n,now)?.assist.instance !== p.instance) return null;
+  return {id:pair.id, op:pair.op, session:pair.session, screen:n, target:p.instance, at:pair.at,
+    until:pair.until, sheet:pair.sheet, row:pair.row, hash:pair.hash, serverNow:now};
+}
+function storePair_(cmd) {
+  const invalid = {ok:false,error:'pair unavailable'};
+  if (!cmd || !['start','extend','exit'].includes(cmd.op) ||
+      ![cmd.id,cmd.session].every(v => typeof v === 'string' && /^[a-f0-9]{24}$/.test(v))) return invalid;
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(3000)) return invalid;
   try {
-    const props = PropertiesService.getScriptProperties();
-    const tv = publicSnapshot_(safeParseJson_(props.getProperty(SLOT_PREFIX + cmd.screen), null), Date.now());
-    if (tv?.assist?.instance !== cmd.target) return invalid;
-    const key = ASSIST_PREFIX + cmd.screen;
-    const prev = safeParseJson_(props.getProperty(key), null);
-    if (prev && prev.id === cmd.id) return {ok: true};
-    if (cmd.op === 'start' ? tv.assist.session : tv.assist.session !== cmd.session) return invalid;
-    props.setProperty(key, JSON.stringify(Object.assign(entry, {at: Date.now()})));
-    return {ok: true};
+    const props = PropertiesService.getScriptProperties(), now = Date.now();
+    if (!Number.isFinite(cmd.sentAt) || Math.abs(now-cmd.sentAt) >= ASSIST_DELIVERY_MS) return invalid;
+    let pair = safeParseJson_(props.getProperty(PAIR_KEY), null);
+    if (pair?.id === cmd.id) return {ok:true}; // opaque POST may have succeeded
+    if ((pair?.id || '') !== cmd.previous) return invalid; // stale or concurrent controller
+    const live = pair && pair.until > now && pair.op !== 'exit';
+    if (cmd.op === 'start') {
+      const slots = [1,2].map(n => pairSlot_(props,n,now));
+      const members = slots.map(tv => tv?.assist.instance || null);
+      if (live || cmd.id !== cmd.session || !slots.some(Boolean) ||
+          (members[0] && members[0] === members[1]) || JSON.stringify(cmd.members) !== JSON.stringify(members) ||
+          typeof cmd.sheet !== 'string' || !cmd.sheet || cmd.sheet.length > 100 ||
+          !Number.isSafeInteger(cmd.row) || cmd.row < 0 || typeof cmd.hash !== 'string' || !/^[a-f0-9]{64}$/.test(cmd.hash) ||
+          slots.some(tv => tv && (tv.assist.session || tv.sheetId !== cmd.sheetId || !tv.pages?.some(p => p.name === cmd.sheet)))) return invalid;
+      pair = {session:cmd.id, members, sheet:cmd.sheet, row:cmd.row, hash:cmd.hash, until:now+60000};
+    } else {
+      if (!live || cmd.session !== pair.session) return invalid;
+      if (cmd.op === 'extend') {
+        // Never overwrite a start while another member can still pick it up.
+        const reports = [1,2].map(n => pairSlot_(props,n,now)?.assist)
+          .filter((a,i) => a && a.instance === pair.members[i]);
+        if (!reports.some(a => a.session === pair.session) ||
+            (now-pair.at < ASSIST_DELIVERY_MS && reports.some(a => a.last !== pair.id || a.result === 'checking'))) return invalid;
+        pair.until += 60000;
+      }
+    }
+    Object.assign(pair,{id:cmd.id, op:cmd.op, at:now});
+    props.setProperty(PAIR_KEY, JSON.stringify(pair));
+    return {ok:true};
   } finally { lock.releaseLock(); }
 }
 

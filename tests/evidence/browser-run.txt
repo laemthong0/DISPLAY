@@ -1,18 +1,12 @@
-Chromium 145.0.7632.6 ; routing: fulfill or abort only
-PASS desktop picker: compact and 9-column rows, hidden excluded, Thai digits, 2 variants, 2 eligible TVs; target/controls fit
-PASS desktop selected TV alone presents exact 50 kg image/detail and discounted price; baseline TV unchanged
-PASS extended beyond original minute; controller closed; TV expires by 120s and stopped page/filter/category stay stopped
-PASS mobile picker: compact and 9-column rows, hidden excluded, Thai digits, 2 variants, 2 eligible TVs; target/controls fit
-PASS mobile selected TV alone presents exact 50 kg image/detail and discounted price; baseline TV unchanged
-PASS early exit restores playing page and timer actually advances
-PASS baseline GAS + new clients: no assist target, ordinary autoplay still works
-PASS edited catalog row rejected, no fallback to another same-formula product
-PASS markup in package detail is literal, non-web image URL refused, HTTPS image allowed
-PASS actual baseline controller -> new GAS -> new TV: legacy play command delivered
-PASS unextended 60s expires on synchronized wall without either controller; original playing state restored
-PASS target/session mismatch rejected, old poll shape and normal command preserved, duplicate not redelivered, offline/stale targets disabled
-PASS quota: four full heartbeats, eight default Thai pages, active sale/extend; 10,471 UTF-8 bytes on wire, largest property 2,171/9,216; baseline controller reads all four
-PASS duplicate capable TVs on 4: selection cleared, both targets rejected in both write orders, queued command suppressed; other slots unaffected
-PASS mixed version: legacy and two capable contenders; survivor selectable and receives exact command after other leases expire, former target rejected
-PASS legacy-only rival: legacy-first, capable-first and repeated heartbeats block even current-session extend/exit; survivor recovers without restarting
-PASS migration: existing legacy status retained, occupied number quarantined then recovered; quota fixture rejects 3,100 Thai characters by encoded bytes
+Chromium 145.0.7632.6 | local fulfill/abort only; SW blocked
+PASS desktop: one exact choice, two matching presentations, same GAS deadline, third unchanged; picker fits
+PASS desktop: exact +60000ms; both expire at extended boundary with remote closed; each previous page restored; stopped stays put, playing advances
+PASS mobile: one exact choice, two matching presentations, same GAS deadline, third unchanged; picker fits
+PASS mobile: shared early end; each previous page restored; stopped stays put, playing advances
+PASS one offline: TV1 alone confirms, TV2 skipped even after reconnect; unextended 60s boundary without controller
+PASS recent disconnect: fresh lease is not an acknowledgement; reconnect inside delivery window does not replay start
+PASS old GAS: new controller cannot send a sale; ordinary playback still works
+PASS v25 TV skipped, old controller cannot single-target; ordinary play works; changed variant rejected, markup literal, unsafe image URL refused
+PASS GAS: fixed pair membership, old/third/wrong instance blocked; concurrent/stale revisions rejected, retry extends only once; conflict revokes member, no late delivery. Full four-slot status 10587 bytes, max property 2151/9216
+PASS legacy storage migration quarantines occupied slots; UTF-8 quota enforced
+PASS unassigned default page colliding with TV1: TV1 and extra page untouched; only TV2 confirms

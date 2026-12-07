@@ -114,7 +114,7 @@ test('command polling ignores overlap and backs off after failures', async () =>
   let calls = 0;
   let finish;
   const context = vm.createContext({ getControlWebAppUrl: () => 'endpoint', navigator: { onLine: true },
-    WALL_CONFIG: { screen: 1 }, SalesTV: { instance: 'test-display', last: '' },
+    WALL_CONFIG: { screen: 1 }, SalesTV: { instance: 'test-display', last: '', managed: () => 1, pollReady: true, sampleClock() {}, disconnected() {} },
     remoteControlPollInFlight: false, remoteControlNextPollAt: 0, remoteControlFailures: 0,
     lastRemoteCommandId: null, REMOTE_COMMAND_TIMEOUT_MS: 20000, REMOTE_CONTROL_POLL_MS: 500,
     runJsonp: () => { calls++; return new Promise(resolve => { finish = resolve; }); },
@@ -157,7 +157,7 @@ test('heartbeat coalesces pending snapshots and leaves command traffic a quiet w
 });
 test('successful command polling can resume without the old extra 500ms wait', async () => {
   const context = vm.createContext({ getControlWebAppUrl: () => 'endpoint', navigator: { onLine: true },
-    WALL_CONFIG: { screen: 1 }, SalesTV: { instance: 'test-display', last: '' },
+    WALL_CONFIG: { screen: 1 }, SalesTV: { instance: 'test-display', last: '', managed: () => 1, pollReady: true, sampleClock() {}, disconnected() {} },
     remoteControlPollInFlight: false, remoteControlNextPollAt: 0, remoteControlFailures: 0,
     lastRemoteCommandId: null, REMOTE_COMMAND_TIMEOUT_MS: 20000, REMOTE_CONTROL_POLL_MS: 250,
     runJsonp: async () => ({ ok: true, command: null }), acceptRemoteCommand: () => {} });

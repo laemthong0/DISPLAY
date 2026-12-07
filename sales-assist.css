@@ -4,7 +4,10 @@
 .assist-panel summary small { display:block; padding-inline-start:1.3em; color:#b6c8bc; font-size:.85rem; font-weight:400; }
 .assist-fields { display:grid; gap:10px; margin-top:14px; }
 .assist-fields label { display:grid; gap:5px; font-weight:600; }
-.assist-fields select,.assist-fields input { box-sizing:border-box; width:100%; min-width:0; border:1px solid #637669; border-radius:8px; padding:9px 12px; font:inherit; color:#f3faf5; background:#18251f; min-height:44px; }
+.assist-pair {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;}
+.assist-pair > div {background:#192820;padding:10px 12px;border-radius:8px;}
+.assist-pair span {display:block;color:#c7dacd;font-size:.9rem;}
+.assist-fields input { box-sizing:border-box; width:100%; min-width:0; border:1px solid #637669; border-radius:8px; padding:9px 12px; font:inherit; color:#f3faf5; background:#18251f; min-height:44px; }
 .assist-list-head { display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:.87rem; }
 .assist-list-head button { background:transparent; color:inherit; border:0; text-decoration:underline; font:inherit; min-height:44px; }
 #assistRows { display:grid; max-height:min(32vh,300px); overflow:auto; overscroll-behavior:contain; }
