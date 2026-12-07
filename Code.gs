@@ -7,7 +7,7 @@ const KEY_ALLOWED_SHEET_IDS = 'TV_DISPLAY_ALLOWED_SHEET_IDS';
 const DEFAULT_SPREADSHEET_ID = '166Ija7H3Dal4qA4ZokEJVEBXGY1BhW1DWb1pIXw_OgI';
 const HIDDEN_SHEET_NAMES = ['price'];
 const GAS_CACHE_TTL_SECONDS = 30;
-const COMMAND_MAX_AGE_MS = 30000;
+const COMMAND_MAX_AGE_MS = 60000;
 
 function doGet(e) {
   const mode = ((e && e.parameter && e.parameter.mode) || '').trim();
@@ -19,7 +19,8 @@ function doGet(e) {
   }
 
   if (mode === 'pull_meta') {
-    const meta = heartbeatDirectory_(PropertiesService.getScriptProperties().getProperties());
+    const metaRaw = PropertiesService.getScriptProperties().getProperty(KEY_META);
+    const meta = safeParseJson_(metaRaw, null);
     // Keep the control heartbeat fast. The display already publishes the
     // current page list in meta; scanning the spreadsheet here can block the
     // request long enough for the control page's JSONP timeout to expire.
@@ -84,7 +85,18 @@ function doPost(e) {
           PropertiesService.getScriptProperties().setProperty(KEY_SHEET_ID, nextSheetId);
         }
         const incomingMeta = body.meta && typeof body.meta === 'object' ? body.meta : {};
-        return asJson(storeHeartbeat_(PropertiesService.getScriptProperties(), incomingMeta));
+        const currentMeta = safeParseJson_(PropertiesService.getScriptProperties().getProperty(KEY_META), {});
+        const currentScreens = currentMeta && currentMeta.screens && typeof currentMeta.screens === 'object'
+          ? currentMeta.screens
+          : {};
+        const screenNumber = Math.max(1, Number(incomingMeta.wall && incomingMeta.wall.screen || 1));
+        // Store a standalone screen snapshot, never the aggregate itself.
+        const snapshot = Object.assign({}, incomingMeta);
+        delete snapshot.screens;
+        currentScreens[String(screenNumber)] = snapshot;
+        const aggregate = Object.assign({}, snapshot, { screens: currentScreens });
+        PropertiesService.getScriptProperties().setProperty(KEY_META, JSON.stringify(aggregate));
+        return asJson({ ok: true });
       } finally {
         lock.releaseLock();
       }
@@ -147,48 +159,6 @@ function doPost(e) {
   } catch (err) {
     return asJson({ ok: false, error: String(err) });
   }
-}
-
-// Preserve v25 per-screen storage and the ordinary v24 pull_meta response shape.
-const SLOT_PREFIX = 'TV_DISPLAY_SLOT_V2_';
-function statusSnapshot_(snapshot) {
-  if (!snapshot || typeof snapshot !== 'object') return null;
-  const tv = Object.assign({}, snapshot);
-  delete tv.screens;
-  // A cached older display may still send these retired fields. Never advertise them.
-  delete tv.assist;
-  delete tv.assistConflict;
-  delete tv.assistSeenAt;
-  return tv;
-}
-
-function heartbeatDirectory_(values) {
-  const latest = safeParseJson_(values[KEY_META], null);
-  if (!Number.isInteger(latest)) return latest; // pre-v25 aggregate, until the next ordinary heartbeat
-  const screens = {};
-  for (let n = 1; n <= 4; n++) {
-    const tv = statusSnapshot_(safeParseJson_(values[SLOT_PREFIX + n], null)?.snapshot);
-    if (tv) screens[n] = tv;
-  }
-  return screens[latest] ? Object.assign({}, screens[latest], { screens }) : null;
-}
-
-// Called under the existing push_meta lock. No writes during a status read.
-function storeHeartbeat_(props, meta) {
-  const screen = Number(meta.wall?.screen ?? 1);
-  if (!Number.isInteger(screen) || screen < 1 || screen > 4) return { ok: false, error: 'invalid screen' };
-  const latest = safeParseJson_(props.getProperty(KEY_META), null);
-  const writes = {};
-  if (latest && !Number.isInteger(latest)) {
-    for (let n = 1; n <= 4; n++) {
-      const old = latest.screens?.[n] || (Number(latest.wall?.screen || 1) === n ? latest : null);
-      writes[SLOT_PREFIX + n] = JSON.stringify(old ? { snapshot: statusSnapshot_(old) } : null);
-    }
-  }
-  writes[SLOT_PREFIX + screen] = JSON.stringify({ snapshot: statusSnapshot_(meta) });
-  writes[KEY_META] = String(screen);
-  props.setProperties(writes);
-  return { ok: true };
 }
 
 function withLiveSheetPages_(meta, sheetId) {
