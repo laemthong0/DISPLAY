@@ -7,7 +7,7 @@ const KEY_ALLOWED_SHEET_IDS = 'TV_DISPLAY_ALLOWED_SHEET_IDS';
 const DEFAULT_SPREADSHEET_ID = '166Ija7H3Dal4qA4ZokEJVEBXGY1BhW1DWb1pIXw_OgI';
 const HIDDEN_SHEET_NAMES = ['price'];
 const GAS_CACHE_TTL_SECONDS = 30;
-const COMMAND_MAX_AGE_MS = 60000;
+const COMMAND_MAX_AGE_MS = 30000;
 
 function doGet(e) {
   const mode = ((e && e.parameter && e.parameter.mode) || '').trim();
@@ -19,14 +19,11 @@ function doGet(e) {
   }
 
   if (mode === 'pull_meta') {
-    const values = PropertiesService.getScriptProperties().getProperties();
-    const meta = heartbeatDirectory_(values);
+    const meta = heartbeatDirectory_(PropertiesService.getScriptProperties().getProperties());
     // Keep the control heartbeat fast. The display already publishes the
     // current page list in meta; scanning the spreadsheet here can block the
     // request long enough for the control page's JSONP timeout to expire.
-    return asJsonp(callback, e.parameter.assist === '2'
-      ? { ok: true, meta, assistProtocol: 2, pair: safeParseJson_(values[PAIR_KEY], null), serverNow: Date.now() }
-      : { ok: true, meta: meta });
+    return asJsonp(callback, { ok: true, meta: meta });
   }
 
   if (mode === 'pull_sheet_pages') {
@@ -52,16 +49,12 @@ function doGet(e) {
     const current = safeParseJson_(properties.getProperty(KEY_CMD), null);
     // Multi-device controls must always receive the newest command.
     // Replaying history makes the display process stale commands one by one.
-    const assist = readAssist_(properties, e.parameter);
-    const reply = assist ? { ok: true, command: null, assist: assist } : { ok: true, command: null };
-    if (e.parameter.protocol === '2') reply.serverNow = Date.now();
     const receivedAt = Number(current && current.serverReceivedAt || 0);
     if (!current || !current.id || current.id === lastId ||
         !receivedAt || Date.now() - receivedAt > COMMAND_MAX_AGE_MS) {
-      return asJsonp(callback, reply);
+      return asJsonp(callback, { ok: true, command: null });
     }
-    reply.command = current;
-    return asJsonp(callback, reply);
+    return asJsonp(callback, { ok: true, command: current });
   }
 
   return asJsonp(callback, { ok: false, error: 'invalid mode' });
@@ -90,13 +83,12 @@ function doPost(e) {
           }
           PropertiesService.getScriptProperties().setProperty(KEY_SHEET_ID, nextSheetId);
         }
-        return asJson(storeHeartbeat_(PropertiesService.getScriptProperties(), body.meta));
+        const incomingMeta = body.meta && typeof body.meta === 'object' ? body.meta : {};
+        return asJson(storeHeartbeat_(PropertiesService.getScriptProperties(), incomingMeta));
       } finally {
         lock.releaseLock();
       }
     }
-
-    if (mode === 'push_pair') return asJson(storePair_(body.command));
 
     if (mode === 'push_command') {
       const lock = LockService.getScriptLock();
@@ -157,141 +149,46 @@ function doPost(e) {
   }
 }
 
-// KEY_META used to be the entire response. It now holds only the latest slot number;
-// rebuild the wire representation on read, never duplicate pages/health in storage.
+// Preserve v25 per-screen storage and the ordinary v24 pull_meta response shape.
 const SLOT_PREFIX = 'TV_DISPLAY_SLOT_V2_';
-const CLAIM_MS = 90000;
-function publicSnapshot_(slot, now) {
-  if (!slot || !slot.snapshot) return null;
-  const tv = Object.assign({}, slot.snapshot);
-  if (slot.otherUntil >= now) tv.assistConflict = true;
-  if (tv.assistConflict || !(now - slot.seen <= CLAIM_MS) || tv.health?.online !== true ||
-      tv.assist?.v !== 2 || tv.assist.instance !== slot.owner) delete tv.assist;
-  tv.assistSeenAt = slot.seen || 0;
+function statusSnapshot_(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') return null;
+  const tv = Object.assign({}, snapshot);
+  delete tv.screens;
+  // A cached older display may still send these retired fields. Never advertise them.
+  delete tv.assist;
+  delete tv.assistConflict;
+  delete tv.assistSeenAt;
   return tv;
 }
 
 function heartbeatDirectory_(values) {
   const latest = safeParseJson_(values[KEY_META], null);
-  if (!Number.isInteger(latest)) {
-    // A pre-upgrade aggregate is useful to ordinary controls but cannot prove uniqueness.
-    if (latest) {
-      delete latest.assist;
-      Object.values(latest.screens || {}).forEach(tv => { if (tv) delete tv.assist; });
-    }
-    return latest;
-  }
-  const screens = {}, now = Date.now();
+  if (!Number.isInteger(latest)) return latest; // pre-v25 aggregate, until the next ordinary heartbeat
+  const screens = {};
   for (let n = 1; n <= 4; n++) {
-    const tv = publicSnapshot_(safeParseJson_(values[SLOT_PREFIX + n], null), now);
+    const tv = statusSnapshot_(safeParseJson_(values[SLOT_PREFIX + n], null)?.snapshot);
     if (tv) screens[n] = tv;
   }
-  return screens[latest] ? Object.assign({}, screens[latest], {screens}) : null;
+  return screens[latest] ? Object.assign({}, screens[latest], { screens }) : null;
 }
 
-// Called under the same script lock as push_assist. Only two times are needed:
-// newest online claim and expiry of the newest *different* claimant. Repeated
-// beats from one owner never extend the other's lease, even with 3+ claimants.
+// Called under the existing push_meta lock. No writes during a status read.
 function storeHeartbeat_(props, meta) {
-  const snapshot = Object.assign({}, meta);
-  const screen = Number(snapshot.wall?.screen ?? 1);
-  if (!Number.isInteger(screen) || screen < 1 || screen > 4) return {ok:false, error:'invalid screen'};
-  delete snapshot.screens; delete snapshot.assistConflict; delete snapshot.assistSeenAt;
-  const key = SLOT_PREFIX + screen, now = Date.now(), writes = {};
-  const marker = safeParseJson_(props.getProperty(KEY_META), null);
-  let slot;
-  if (Number.isInteger(marker)) slot = safeParseJson_(props.getProperty(key), null);
-  else if (marker) {
-    // Preserve old status. No trustworthy server lease history exists at upgrade:
-    // quarantine previously occupied numbers for one window, including legacy TVs.
+  const screen = Number(meta.wall?.screen ?? 1);
+  if (!Number.isInteger(screen) || screen < 1 || screen > 4) return { ok: false, error: 'invalid screen' };
+  const latest = safeParseJson_(props.getProperty(KEY_META), null);
+  const writes = {};
+  if (latest && !Number.isInteger(latest)) {
     for (let n = 1; n <= 4; n++) {
-      const old = marker.screens?.[n] || (Number(marker.wall?.screen || 1) === n ? marker : null);
-      const seed = old ? {snapshot:Object.assign({}, old), otherUntil:now + CLAIM_MS} : null;
-      if (seed) delete seed.snapshot.screens;
-      writes[SLOT_PREFIX + n] = JSON.stringify(seed);
-      if (n === screen) slot = seed;
+      const old = latest.screens?.[n] || (Number(latest.wall?.screen || 1) === n ? latest : null);
+      writes[SLOT_PREFIX + n] = JSON.stringify(old ? { snapshot: statusSnapshot_(old) } : null);
     }
   }
-  slot = slot || {};
-  if (snapshot.health?.online === true) {
-    const id = snapshot.assist?.instance;
-    const owner = typeof id === 'string' && /^[a-f0-9]{24}$/.test(id) ? id : 'legacy';
-    if ((slot.owner && slot.owner !== owner) || (slot.seen && now - slot.seen > CLAIM_MS)) {
-      slot.otherUntil = Math.max(slot.otherUntil || 0, slot.seen + CLAIM_MS);
-      revokePairMember_(props, writes, screen);
-    }
-    slot.owner = owner; slot.seen = now;
-  }
-  if (!snapshot.health?.online || snapshot.assist?.managed !== screen) revokePairMember_(props, writes, screen);
-  slot.snapshot = snapshot;
-  writes[key] = JSON.stringify(slot);
+  writes[SLOT_PREFIX + screen] = JSON.stringify({ snapshot: statusSnapshot_(meta) });
   writes[KEY_META] = String(screen);
   props.setProperties(writes);
-  return {ok:true};
-}
-
-// One server-owned session. Members are frozen on start and can only be revoked,
-// never reassigned. Legacy polls and the ordinary command mailbox are separate.
-const PAIR_KEY = 'TV_ASSIST_PAIR_V2';
-const ASSIST_DELIVERY_MS = 15000;
-function revokePairMember_(props, writes, screen) {
-  if (screen !== 1 && screen !== 2) return;
-  const pair = safeParseJson_(props.getProperty(PAIR_KEY), null);
-  if (!pair?.members[screen-1]) return;
-  pair.members[screen-1] = null;
-  writes[PAIR_KEY] = JSON.stringify(pair);
-}
-function pairSlot_(props, n, now) {
-  const tv = publicSnapshot_(safeParseJson_(props.getProperty(SLOT_PREFIX+n), null), now);
-  return tv?.wall?.enabled && tv.wall.screens === 2 && tv.wall.screen === n && tv.assist?.managed === n &&
-    tv.sheetId && typeof tv.assist.instance === 'string' && /^[a-f0-9]{24}$/.test(tv.assist.instance) ? tv : null;
-}
-function readAssist_(props, p) {
-  if (p.protocol !== '2' || !/^[12]$/.test(p.assistScreen)) return null;
-  const now = Date.now(), n = Number(p.assistScreen), pair = safeParseJson_(props.getProperty(PAIR_KEY), null);
-  if (!pair || pair.id === p.lastAssist || !pair.members[n-1] || pair.members[n-1] !== p.instance ||
-      now - pair.at >= ASSIST_DELIVERY_MS || (pair.op !== 'exit' && now >= pair.until) ||
-      pairSlot_(props,n,now)?.assist.instance !== p.instance) return null;
-  return {id:pair.id, op:pair.op, session:pair.session, screen:n, target:p.instance, at:pair.at,
-    until:pair.until, sheet:pair.sheet, row:pair.row, hash:pair.hash, serverNow:now};
-}
-function storePair_(cmd) {
-  const invalid = {ok:false,error:'pair unavailable'};
-  if (!cmd || !['start','extend','exit'].includes(cmd.op) ||
-      ![cmd.id,cmd.session].every(v => typeof v === 'string' && /^[a-f0-9]{24}$/.test(v))) return invalid;
-  const lock = LockService.getScriptLock();
-  if (!lock.tryLock(3000)) return invalid;
-  try {
-    const props = PropertiesService.getScriptProperties(), now = Date.now();
-    if (!Number.isFinite(cmd.sentAt) || Math.abs(now-cmd.sentAt) >= ASSIST_DELIVERY_MS) return invalid;
-    let pair = safeParseJson_(props.getProperty(PAIR_KEY), null);
-    if (pair?.id === cmd.id) return {ok:true}; // opaque POST may have succeeded
-    if ((pair?.id || '') !== cmd.previous) return invalid; // stale or concurrent controller
-    const live = pair && pair.until > now && pair.op !== 'exit';
-    if (cmd.op === 'start') {
-      const slots = [1,2].map(n => pairSlot_(props,n,now));
-      const members = slots.map(tv => tv?.assist.instance || null);
-      if (live || cmd.id !== cmd.session || !slots.some(Boolean) ||
-          (members[0] && members[0] === members[1]) || JSON.stringify(cmd.members) !== JSON.stringify(members) ||
-          typeof cmd.sheet !== 'string' || !cmd.sheet || cmd.sheet.length > 100 ||
-          !Number.isSafeInteger(cmd.row) || cmd.row < 0 || typeof cmd.hash !== 'string' || !/^[a-f0-9]{64}$/.test(cmd.hash) ||
-          slots.some(tv => tv && (tv.assist.session || tv.sheetId !== cmd.sheetId || !tv.pages?.some(p => p.name === cmd.sheet)))) return invalid;
-      pair = {session:cmd.id, members, sheet:cmd.sheet, row:cmd.row, hash:cmd.hash, until:now+60000};
-    } else {
-      if (!live || cmd.session !== pair.session) return invalid;
-      if (cmd.op === 'extend') {
-        // Never overwrite a start while another member can still pick it up.
-        const reports = [1,2].map(n => pairSlot_(props,n,now)?.assist)
-          .filter((a,i) => a && a.instance === pair.members[i]);
-        if (!reports.some(a => a.session === pair.session) ||
-            (now-pair.at < ASSIST_DELIVERY_MS && reports.some(a => a.last !== pair.id || a.result === 'checking'))) return invalid;
-        pair.until += 60000;
-      }
-    }
-    Object.assign(pair,{id:cmd.id, op:cmd.op, at:now});
-    props.setProperty(PAIR_KEY, JSON.stringify(pair));
-    return {ok:true};
-  } finally { lock.releaseLock(); }
+  return { ok: true };
 }
 
 function withLiveSheetPages_(meta, sheetId) {
