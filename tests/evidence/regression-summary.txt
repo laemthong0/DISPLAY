@@ -1,0 +1,180 @@
+✔ brand query returns visible items from all three tabs (1.4746ms)
+✔ search mirrors <=3 results on both screens and normal mode remains separate (0.3372ms)
+✔ inline scripts and backend parse; release versions agree (3.5533ms)
+✔ heartbeat persists two screens, strips aggregate, releases lock and supports pull (2.4567ms)
+✔ fast GAS avoids fallback, including an empty sheet (10.2642ms)
+✔ slow GAS does not block the public sheet fallback (6.353ms)
+✔ private-sheet fallback failure still accepts slow GAS (16.9528ms)
+✔ GAS failure starts fallback immediately and both failures reject (1.6539ms)
+✔ background preload limits concurrency to two and skips active sheet (8.9743ms)
+✔ command polling ignores overlap and backs off after failures (3.3212ms)
+✔ heartbeat coalesces pending snapshots and leaves command traffic a quiet window (4.9591ms)
+✔ successful command polling can resume without the old extra 500ms wait (1.8861ms)
+✔ refresh sends exactly one local command and one remote write (0.864ms)
+✔ remote clicks use immediate high-priority fetch before beacon fallback (0.5279ms)
+✔ startup starts product loading before the slow sheet directory responds (0.8136ms)
+✔ product search finds a matching product in another brand tab and its subcategory (0.8884ms)
+✔ wall rotation accepts a brand tab containing one product (0.1472ms)
+✔ backend rejects missing configuration, missing token and wrong token before writes (1.0054ms)
+✔ commands expire by server time; legacy commands and retries cannot replay (0.6949ms)
+✔ reloaded displays remember last command separately for each screen and backend (5.0908ms)
+✔ both JSONP clients include the configured token (1.3374ms)
+✔ autoplay starts, stops and avoids rewriting storage during cross-tab updates (0.5709ms)
+✔ search repaints when the matching sheet finishes loading in the background (11.1901ms)
+✔ background loads preserve an existing search result page (0.7748ms)
+✔ a late response from the old spreadsheet cannot contaminate new sheet data (0.4671ms)
+✖ service worker preserves other projects, bounds shell keys and bypasses version checks (1.5371ms)
+✔ display and controller use shared code configuration and ignore old browser settings (2.2405ms)
+✖ discount column I preserves original price, categories and badges without mutating source rows (0.792ms)
+✖ blank, invalid, zero, negative and non-lower sale prices leave the original price visible (0.7003ms)
+✖ existing compact and eight-column sheets still parse without discounted prices (0.6337ms)
+✖ sorting and change detection follow a changed discounted price (0.5942ms)
+✔ backend includes column I and uses a new cache namespace for nine-column rows (0.7384ms)
+✖ old backend data triggers public source rather than silently omitting discount column (0.8563ms)
+✔ display effects preserve the original product and image geometry (0.5547ms)
+ℹ tests 34
+ℹ suites 0
+ℹ pass 28
+ℹ fail 6
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 156.9514
+
+✖ failing tests:
+
+test at performance.test.cjs:371:1
+✖ service worker preserves other projects, bounds shell keys and bypasses version checks (1.5371ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+
+    [
+      'laemthong-display-shell-v5',
+  +   'laemthong-display-shell-v7'
+    ]
+
+      at TestContext.<anonymous> (C:\Users\WINDOWS\aetox\output\20261207-113727.613\ทีมสร้างเว็บแอพ\DISPLAY\performance.test.cjs:383:10)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [ 'laemthong-display-shell-v5', 'laemthong-display-shell-v7' ],
+    expected: [ 'laemthong-display-shell-v5' ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at performance.test.cjs:435:1
+✖ discount column I preserves original price, categories and badges without mutating source rows (0.792ms)
+  AssertionError [ERR_ASSERTION]: parsePriceNumber
+      at extract (C:\Users\WINDOWS\aetox\output\20261207-113727.613\ทีมสร้างเว็บแอพ\DISPLAY\performance.test.cjs:11:10)
+      at pricingContext (C:\Users\WINDOWS\aetox\output\20261207-113727.613\ทีมสร้างเว็บแอพ\DISPLAY\performance.test.cjs:430:21)
+      at TestContext.<anonymous> (C:\Users\WINDOWS\aetox\output\20261207-113727.613\ทีมสร้างเว็บแอพ\DISPLAY\performance.test.cjs:436:13)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at performance.test.cjs:447:1
+✖ blank, invalid, zero, negative and non-lower sale prices leave the original price visible (0.7003ms)
+  AssertionError [ERR_ASSERTION]: parsePriceNumber
+      at extract (C:\Users\WINDOWS\aetox\output\20261207-113727.613\ทีมสร้างเว็บแอพ\DISPLAY\performance.test.cjs:11:10)
+      at pricingContext (C:\Users\WINDOWS\aetox\output\20261207-113727.613\ทีมสร้างเว็บแอพ\DISPLAY\performance.test.cjs:430:21)
+      at TestContext.<anonymous> (C:\Users\WINDOWS\aetox\output\20261207-113727.613\ทีมสร้างเว็บแอพ\DISPLAY\performance.test.cjs:448:13)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at performance.test.cjs:458:1
+✖ existing compact and eight-column sheets still parse without discounted prices (0.6337ms)
+  AssertionError [ERR_ASSERTION]: parsePriceNumber
+      at extract (C:\Users\WINDOWS\aetox\output\20261207-113727.613\ทีมสร้างเว็บแอพ\DISPLAY\performance.test.cjs:11:10)
+      at pricingContext (C:\Users\WINDOWS\aetox\output\20261207-113727.613\ทีมสร้างเว็บแอพ\DISPLAY\performance.test.cjs:430:21)
+      at TestContext.<anonymous> (C:\Users\WINDOWS\aetox\output\20261207-113727.613\ทีมสร้างเว็บแอพ\DISPLAY\performance.test.cjs:459:13)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at performance.test.cjs:464:1
+✖ sorting and change detection follow a changed discounted price (0.5942ms)
+  AssertionError [ERR_ASSERTION]: parsePriceNumber
+      at extract (C:\Users\WINDOWS\aetox\output\20261207-113727.613\ทีมสร้างเว็บแอพ\DISPLAY\performance.test.cjs:11:10)
+      at pricingContext (C:\Users\WINDOWS\aetox\output\20261207-113727.613\ทีมสร้างเว็บแอพ\DISPLAY\performance.test.cjs:430:21)
+      at TestContext.<anonymous> (C:\Users\WINDOWS\aetox\output\20261207-113727.613\ทีมสร้างเว็บแอพ\DISPLAY\performance.test.cjs:465:13)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at performance.test.cjs:487:1
+✖ old backend data triggers public source rather than silently omitting discount column (0.8563ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+
+  + [
+  +   [
+  +     'ชื่อสินค้า',
+  +     '',
+  +     'ราคา',
+  +     '',
+  +     '',
+  +     '',
+  +     '',
+  +     'ป้ายพิเศษ'
+  +   ],
+  +   [
+  +     'A',
+  +     '',
+  +     '600'
+  +   ]
+  + ]
+  - null
+
+      at TestContext.<anonymous> (C:\Users\WINDOWS\aetox\output\20261207-113727.613\ทีมสร้างเว็บแอพ\DISPLAY\performance.test.cjs:491:10)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [ [ 'ชื่อสินค้า', '', 'ราคา', '', '', '', '', 'ป้ายพิเศษ' ], [ 'A', '', '600' ] ],
+    expected: null,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
